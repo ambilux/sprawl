@@ -33,7 +33,8 @@ If you prefer not to run a downloaded app, [build it yourself](#build-it-yoursel
 - **Select** to move, resize, rotate, recolor, copy and paste, with unlimited undo
 - **Black or white paper**, with dots or lines if you like
 - **Save as PNG or PDF**: the whole board, a page, a selection or any area you choose
-- **Boards**: as many as you like, in an overview with previews, all saved automatically
+- **Boards**: as many as you like, in an overview with previews, all saved automatically.
+  Deleted boards wait in Recently Deleted for 30 days, so you can restore them or delete them for good
 - **⌥ Space** brings Sprawl to the front from any app
 
 ## Shortcuts
@@ -93,7 +94,8 @@ It needs no special permission: Sprawl only hears about this one key combination
 ## Where drawings are stored
 
 In `~/Library/Application Support/Sprawl/Boards/`, one folder per board. Pictures are kept as files in its `Images` folder;
-those you deleted are removed the next time the board is opened.
+those you deleted are removed the next time the board is opened. Deleted boards wait in `Deleted/` next to it for 30 days,
+then they move to the Trash on your Mac.
 
 ## Privacy
 

@@ -315,6 +315,41 @@ do {
     check(store.summaries().count == 1, "blank boards are not listed")
 }
 
+do {
+    // Recently Deleted: boards wait there for 30 days, then go to the Trash.
+    let root = FileManager.default.temporaryDirectory.appending(path: "sprawl-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(root: root)
+    var trashed: [URL] = []
+    store.moveToTrash = { trashed.append($0); try FileManager.default.removeItem(at: $0) }
+    var old = BoardFile(), recent = BoardFile()
+    old.items = [line([CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 10)]).item]
+    recent.items = [line([CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 5)]).item]
+    recent.name = "Recent"
+    try store.saveAndWait(old); try store.saveAndWait(recent)
+    try store.trash(old.id, now: Date().addingTimeInterval(-31 * 86_400))
+    try store.trash(recent.id)
+    let deleted = store.summaries(on: .deleted)
+    check(store.summaries().isEmpty && deleted.map(\.id) == [recent.id, old.id] && deleted.allSatisfy { $0.deleted != nil }, "deleted boards are listed apart, newest first")
+    check(store.preview(recent.id, on: .deleted, dark: true) != nil && trashed.isEmpty, "with previews, and nothing is in the Trash yet")
+    store.removeExpired()
+    check(store.boardIDs(on: .deleted) == [recent.id] && trashed.count == 1, "after 30 days a board goes to the Trash")
+    try store.putBack(recent.id)
+    check(store.summaries().map(\.name) == ["Recent"] && (try? store.load(recent.id))?.items.count == 1 && store.boardIDs(on: .deleted).isEmpty, "put back, a board is as it was")
+    check(!FileManager.default.fileExists(atPath: store.folder(recent.id).appending(path: "deleted.json").path), "and forgets that it was deleted")
+    var third = BoardFile()
+    third.items = recent.items
+    try store.saveAndWait(third)
+    try store.trash(recent.id); try store.trash(third.id)
+    try store.deleteForGood(recent.id)
+    check(store.boardIDs(on: .deleted) == [third.id] && store.boardIDs().isEmpty && trashed.count == 1, "deleting permanently removes just that board, not to the Trash")
+    var fourth = BoardFile()
+    fourth.items = recent.items
+    try store.saveAndWait(fourth); try store.trash(fourth.id)
+    try store.deleteAllForGood()
+    check(store.boardIDs(on: .deleted).isEmpty && trashed.count == 1, "Delete All empties Recently Deleted")
+}
+
 print("Real window")
 do {
     // Runs the real app code in its own data folder and feeds events straight into its own window.
@@ -637,6 +672,7 @@ do {
     let saved = store.summaries().count, first = store.summaries()[0].id
     delegate.newBoard(nil)
     check(canvas.document.nodes.isEmpty && canvas.state.tool == .draw && !canvas.document.canUndo, "a new board is empty, with the pen")
+    check(window.title.isEmpty, "a board without a name of its own shows no name")
     delegate.newBoard(nil); delegate.newBoard(nil)
     check(store.summaries().count == saved && store.boardIDs().count == saved, "boards that stay empty leave nothing behind")
     drag(wave)
@@ -668,8 +704,37 @@ do {
     delegate.showBoards(nil)
     delegate.trashBoard(second)
     check(canvas.document.nodes.isEmpty && !store.boardIDs().contains(second), "deleting the open board leaves an empty one")
+    check(delegate.isShowingBoards && window.title.isEmpty, "and the overview still shows no name above it")
     wait(1.2)
     check(!store.boardIDs().contains(second), "and it does not come back")
+    check(store.boardIDs(on: .deleted).contains(second) && model.deleted.first?.id == second, "it waits in Recently Deleted")
+    model.showsDeleted = true
+    wait(0.5)
+    windowPicture("33-recently-deleted")
+    delegate.putBackBoard(second, open: true)
+    check(store.boardIDs().contains(second) && !store.boardIDs(on: .deleted).contains(second) && !delegate.isShowingBoards
+          && window.title == "Holiday plan" && canvas.document.nodes.count == 1, "a click there puts it back and opens it")
+    delegate.showBoards(nil)
+    check(!model.showsDeleted, "the overview opens on the boards")
+    delegate.trashBoard(second)
+    check(model.deleted.map(\.id) == [second] && !model.showsDeleted, "deleting shows Recently Deleted in the overview")
+    wait(0.5)
+    windowPicture("34-boards-with-deleted")
+    delegate.askToDeleteBoard(second)
+    wait(0.3)
+    let question = window.attachedSheet
+    check(question != nil && store.boardIDs(on: .deleted).contains(second), "deleting permanently asks first")
+    windowPicture("35-delete-permanently")
+    if let question { window.endSheet(question, returnCode: .alertSecondButtonReturn) }
+    wait(0.3)
+    check(window.attachedSheet == nil && store.boardIDs(on: .deleted).contains(second), "Cancel keeps it")
+    delegate.askToDeleteBoard(second)
+    wait(0.3)
+    if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
+    wait(0.3)
+    check(!store.boardIDs().contains(second) && !store.boardIDs(on: .deleted).contains(second) && model.deleted.isEmpty, "Delete takes it away for good")
+    delegate.askToDeleteAll()
+    check(window.attachedSheet == nil, "with nothing in Recently Deleted, Delete All asks nothing")
     delegate.openBoard(first)
     canvas.selectAll(nil); canvas.delete(nil)
     delegate.showBoards(nil); delegate.hideOverview()

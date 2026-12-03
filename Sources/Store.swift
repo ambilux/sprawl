@@ -54,7 +54,14 @@ enum StoreError: LocalizedError {
 }
 
 /// Reads and writes boards: <root>/Boards/<id>/board.json, with pictures next to it in Images. All writing happens on one background queue.
+/// Deleted boards wait in <root>/Deleted/<id> for `Store.keepDeleted`, then go to the Mac's Trash.
 final class Store: @unchecked Sendable {
+    /// Where a board is kept.
+    enum Shelf: String { case boards = "Boards", deleted = "Deleted" }
+
+    /// How long deleted boards stay in Recently Deleted.
+    static let keepDeleted: TimeInterval = 30 * 24 * 60 * 60
+
     let root: URL
     private let queue = DispatchQueue(label: "sprawl.store", qos: .utility)
 
@@ -74,17 +81,17 @@ final class Store: @unchecked Sendable {
         }
     }
 
-    func folder(_ id: UUID) -> URL {
-        root.appending(path: "Boards/\(id.uuidString)", directoryHint: .isDirectory)
+    func folder(_ id: UUID, on shelf: Shelf = .boards) -> URL {
+        root.appending(path: "\(shelf.rawValue)/\(id.uuidString)", directoryHint: .isDirectory)
     }
 
-    func boardIDs() -> [UUID] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.appending(path: "Boards").path)) ?? []
+    func boardIDs(on shelf: Shelf = .boards) -> [UUID] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.appending(path: shelf.rawValue).path)) ?? []
         return names.compactMap(UUID.init(uuidString:))
     }
 
-    func load(_ id: UUID) throws -> BoardFile {
-        let data = try Data(contentsOf: folder(id).appending(path: "board.json"))
+    func load(_ id: UUID, from shelf: Shelf = .boards) throws -> BoardFile {
+        let data = try Data(contentsOf: folder(id, on: shelf).appending(path: "board.json"))
         struct Header: Decodable { var version: Int }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -95,7 +102,7 @@ final class Store: @unchecked Sendable {
         board.version = BoardFile.currentVersion        // how it will be saved from now on
         board.page = board.page?.checked
         for name in board.imageNames {
-            let file = imageFolder(id).appending(path: name)
+            let file = folder(id, on: shelf).appending(path: "Images/\(name)")
             if ImageLibrary.shared[name] == nil, let data = try? Data(contentsOf: file, options: .mappedIfSafe) { ImageLibrary.shared.register(name: name, data: data) }
         }
         return board
@@ -154,10 +161,58 @@ final class Store: @unchecked Sendable {
         try? JSONEncoder().encode(BoardSummary(board)).write(to: folder.appending(path: "info.json"), options: .atomic)
     }
 
-    /// Moves a board to the Mac's Trash, from where it can be put back.
-    func trash(_ id: UUID) throws {
-        try queue.sync { try moveToTrash(folder(id)) }
+    /// Moves a board to Recently Deleted, from where it can be put back.
+    func trash(_ id: UUID, now: Date = Date()) throws {
+        try queue.sync {
+            let place = folder(id, on: .deleted)
+            try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: place.path) { try moveToTrash(place) }
+            try FileManager.default.moveItem(at: folder(id), to: place)
+            try JSONEncoder().encode(DeletedNote(date: now)).write(to: place.appending(path: "deleted.json"), options: .atomic)
+        }
     }
+
+    /// Takes a board out of Recently Deleted again.
+    func putBack(_ id: UUID) throws {
+        try queue.sync {
+            let place = folder(id, on: .deleted)
+            try? FileManager.default.removeItem(at: place.appending(path: "deleted.json"))
+            try FileManager.default.createDirectory(at: root.appending(path: Shelf.boards.rawValue), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: place, to: folder(id))
+        }
+    }
+
+    /// Moves a board from Recently Deleted to the Mac's Trash, which is still not quite the end.
+    func deleteNow(_ id: UUID) throws {
+        try queue.sync { try moveToTrash(folder(id, on: .deleted)) }
+    }
+
+    /// Removes a board from Recently Deleted for good, not even to the Mac's Trash. Only after the user said so.
+    func deleteForGood(_ id: UUID) throws {
+        try queue.sync { try FileManager.default.removeItem(at: folder(id, on: .deleted)) }
+    }
+
+    /// Empties Recently Deleted for good.
+    func deleteAllForGood() throws {
+        for id in boardIDs(on: .deleted) { try deleteForGood(id) }
+    }
+
+    /// When a board was deleted. Nil if that is not known; such boards stay until they are deleted by hand.
+    func deletedDate(_ id: UUID) -> Date? {
+        let file = folder(id, on: .deleted).appending(path: "deleted.json")
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return (try? JSONDecoder().decode(DeletedNote.self, from: data))?.date
+    }
+
+    /// Sends boards that were deleted long enough ago to the Mac's Trash.
+    func removeExpired(now: Date = Date()) {
+        for id in boardIDs(on: .deleted) {
+            guard let date = deletedDate(id), now.timeIntervalSince(date) > Store.keepDeleted else { continue }
+            try? deleteNow(id)
+        }
+    }
+
+    private struct DeletedNote: Codable { var date: Date }
 
     /// Removes a board for good. Only for boards with nothing on them.
     func removeBlank(_ id: UUID) {

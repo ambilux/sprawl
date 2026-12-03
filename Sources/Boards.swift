@@ -8,6 +8,8 @@ struct BoardSummary: Codable, Identifiable, Equatable {
     var itemCount: Int
     /// False for damaged files or boards from a newer version. They are listed, but never touched.
     var isReadable = true
+    /// When it was moved to Recently Deleted. Nil for boards that are not deleted.
+    var deleted: Date?
 
     init(_ board: BoardFile) {
         id = board.id; name = board.name; modified = board.modified; itemCount = board.items.count
@@ -56,28 +58,34 @@ extension Store {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
-    /// All boards, newest first. Slow for boards that changed, so not for the main thread.
-    func summaries() -> [BoardSummary] {
-        boardIDs().compactMap { id in
-            let folder = folder(id), file = folder.appending(path: "board.json"), info = folder.appending(path: "info.json")
+    /// All boards, newest first; deleted ones by when they were deleted. Slow for boards that changed, so not for the main thread.
+    func summaries(on shelf: Shelf = .boards) -> [BoardSummary] {
+        boardIDs(on: shelf).compactMap { id in
+            let folder = folder(id, on: shelf), file = folder.appending(path: "board.json"), info = folder.appending(path: "info.json")
             guard let changed = Store.date(file) else { return nil }
+            var summary: BoardSummary
             if Store.isFresh(info, since: changed), let data = try? Data(contentsOf: info),
-               let summary = try? JSONDecoder().decode(BoardSummary.self, from: data), summary.id == id { return summary }
-            guard let board = try? load(id) else { return BoardSummary(unreadable: id) }
-            let summary = BoardSummary(board)
-            if let data = try? JSONEncoder().encode(summary) { writeDerived(data, to: info, changed: changed) }
+               let known = try? JSONDecoder().decode(BoardSummary.self, from: data), known.id == id {
+                summary = known
+            } else if let board = try? load(id, from: shelf) {
+                summary = BoardSummary(board)
+                if let data = try? JSONEncoder().encode(summary) { writeDerived(data, to: info, changed: changed) }
+            } else {
+                summary = BoardSummary(unreadable: id)
+            }
+            if shelf == .deleted { summary.deleted = deletedDate(id) ?? .distantPast }
             return summary
         }
         .filter { !$0.isBlank }
-        .sorted { $0.modified > $1.modified }
+        .sorted { ($0.deleted ?? $0.modified) > ($1.deleted ?? $1.modified) }
     }
 
     /// The preview picture, drawn again only if the board changed since. Not for the main thread.
-    func preview(_ id: UUID, dark: Bool) -> Data? {
-        let folder = folder(id), file = folder.appending(path: dark ? "preview-dark.png" : "preview-light.png")
+    func preview(_ id: UUID, on shelf: Shelf = .boards, dark: Bool) -> Data? {
+        let folder = folder(id, on: shelf), file = folder.appending(path: dark ? "preview-dark.png" : "preview-light.png")
         guard let changed = Store.date(folder.appending(path: "board.json")) else { return nil }
         if Store.isFresh(file, since: changed), let data = try? Data(contentsOf: file) { return data }
-        guard let board = try? load(id), let data = Preview.png(of: board.items, page: board.page, dark: dark) else { return nil }
+        guard let board = try? load(id, from: shelf), let data = Preview.png(of: board.items, page: board.page, dark: dark) else { return nil }
         writeDerived(data, to: file, changed: changed)
         return data
     }
@@ -86,27 +94,36 @@ extension Store {
 /// The list behind the overview.
 final class BoardsModel: ObservableObject {
     @Published var boards: [BoardSummary] = []
+    @Published var deleted: [BoardSummary] = []
+    /// Showing Recently Deleted instead of the boards.
+    @Published var showsDeleted = false
     @Published var previews: [UUID: NSImage] = [:]
     @Published var current: UUID?
     @Published var renaming: UUID?
     @Published var isLoading = false
     private let queue = DispatchQueue(label: "sprawl.boards", qos: .userInitiated)
     private var round = 0
+    /// Counts changes to the lists, so a slower load can't bring back what was just moved.
+    private var listRound = 0
 
     func refresh(from store: Store, dark: Bool) {
         round += 1
-        let round = round
+        listRound += 1
+        let round = round, listRound = listRound
         isLoading = true
         previews = [:]
         queue.async {
-            let boards = store.summaries()
+            store.removeExpired()
+            let boards = store.summaries(), deleted = store.summaries(on: .deleted)
             DispatchQueue.main.async {
-                guard round == self.round else { return }
+                guard round == self.round, listRound == self.listRound else { return }
                 self.boards = boards
+                self.deleted = deleted
                 self.isLoading = false
             }
-            for board in boards where board.isReadable {
-                guard let data = store.preview(board.id, dark: dark) else { continue }
+            let all = boards.map { ($0, Store.Shelf.boards) } + deleted.map { ($0, Store.Shelf.deleted) }
+            for (board, shelf) in all where board.isReadable {
+                guard let data = store.preview(board.id, on: shelf, dark: dark) else { continue }
                 DispatchQueue.main.async {
                     guard round == self.round else { return }
                     self.previews[board.id] = NSImage(data: data)
@@ -117,6 +134,16 @@ final class BoardsModel: ObservableObject {
 
     /// Waits for work in the background, for moving or deleting boards safely.
     func waitUntilIdle() { queue.sync {} }
+
+    /// Reads both lists again right away, after a board was deleted or put back. Previews stay.
+    func reloadLists(from store: Store) {
+        waitUntilIdle()
+        listRound += 1
+        boards = store.summaries()
+        deleted = store.summaries(on: .deleted)
+        isLoading = false
+        if deleted.isEmpty { showsDeleted = false }
+    }
 }
 
 struct BoardsActions {
@@ -124,6 +151,12 @@ struct BoardsActions {
     var open: (UUID) -> Void
     var rename: (UUID, String) -> Void
     var trash: (UUID) -> Void
+    /// Takes a board out of Recently Deleted; true also opens it.
+    var putBack: (UUID, Bool) -> Void
+    /// Deletes a board in Recently Deleted for good, after asking.
+    var deleteForGood: (UUID) -> Void
+    /// Empties Recently Deleted for good, after asking.
+    var deleteAll: () -> Void
     var close: () -> Void
 }
 
@@ -133,9 +166,33 @@ struct BoardsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Boards").font(.system(size: 26, weight: .bold))
+            HStack(spacing: 10) {
+                if model.showsDeleted {
+                    Button { model.showsDeleted = false } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).frame(width: 28, height: 28).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Back to all boards")
+                    .accessibilityLabel("Back to all boards")
+                }
+                Text(model.showsDeleted ? "Recently Deleted" : "Boards").font(.system(size: 26, weight: .bold))
                 Spacer()
+                if !model.showsDeleted, !model.deleted.isEmpty {
+                    Button { model.showsDeleted = true } label: {
+                        Label("Recently Deleted", systemImage: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                    .help("Boards you deleted in the last 30 days")
+                }
+                if model.showsDeleted, !model.deleted.isEmpty {
+                    Button(action: actions.deleteAll) {
+                        Label("Delete All", systemImage: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                    .help("Delete every board here permanently")
+                }
                 // No button needed: Escape or ⌘O goes back to the drawing.
                 Button("Back to the drawing", action: actions.close)
                     .keyboardShortcut(.cancelAction)
@@ -143,10 +200,23 @@ struct BoardsView: View {
             }
             .padding(.horizontal, 32).padding(.vertical, 14)
             ScrollView {
+                if model.showsDeleted {
+                    Text(model.deleted.isEmpty ? "Nothing here. Deleted boards wait here for 30 days."
+                         : "Deleted boards wait here for 30 days, then they move to the Trash on your Mac.")
+                        .font(.system(size: 13)).foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 32).padding(.bottom, 10)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210, maximum: 300), spacing: 24)], spacing: 24) {
-                    NewBoardCard(action: actions.new)
-                    ForEach(model.boards) { board in
-                        BoardCard(board: board, model: model, actions: actions)
+                    if model.showsDeleted {
+                        ForEach(model.deleted) { board in
+                            DeletedCard(board: board, model: model, actions: actions)
+                        }
+                    } else {
+                        NewBoardCard(action: actions.new)
+                        ForEach(model.boards) { board in
+                            BoardCard(board: board, model: model, actions: actions)
+                        }
                     }
                 }
                 .padding(.horizontal, 32).padding(.bottom, 32).padding(.top, 6)
@@ -179,6 +249,51 @@ private struct NewBoardCard: View {
     }
 }
 
+/// The picture of a board on its card.
+private struct Thumbnail: View {
+    let board: BoardSummary
+    @ObservedObject var model: BoardsModel
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12)
+            .fill(Color(nsColor: .textBackgroundColor))
+            .aspectRatio(1.5, contentMode: .fit)
+            .overlay {
+                if let preview = model.previews[board.id] {
+                    Image(nsImage: preview).resizable().scaledToFill()
+                } else if !board.isReadable {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 26)).foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                }
+            }
+            .clipShape(.rect(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(model.current == board.id ? Color.accentColor : Color(nsColor: .separatorColor),
+                                  lineWidth: model.current == board.id ? 2.5 : 1)
+            }
+            .contentShape(.rect)
+    }
+}
+
+/// A round button that shows on a card while the pointer is over it.
+private struct CardButton: View {
+    let symbol: String
+    let help: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 20))
+                .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.55))
+        }
+        .buttonStyle(.plain)
+        .padding(8)
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
 private struct BoardCard: View {
     let board: BoardSummary
     @ObservedObject var model: BoardsModel
@@ -189,40 +304,16 @@ private struct BoardCard: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Button { actions.open(board.id) } label: {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(nsColor: .textBackgroundColor))
-                    .aspectRatio(1.5, contentMode: .fit)
-                    .overlay {
-                        if let preview = model.previews[board.id] {
-                            Image(nsImage: preview).resizable().scaledToFill()
-                        } else if !board.isReadable {
-                            Image(systemName: "exclamationmark.triangle").font(.system(size: 26)).foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                        }
+            Button { actions.open(board.id) } label: { Thumbnail(board: board, model: model) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(board.name)")
+                .overlay(alignment: .topTrailing) {
+                    if isHovering {
+                        CardButton(symbol: "xmark.circle.fill", help: "Delete (it stays in Recently Deleted for 30 days)",
+                                   label: "Delete \(board.name)") { actions.trash(board.id) }
                     }
-                    .clipShape(.rect(cornerRadius: 12))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(model.current == board.id ? Color.accentColor : Color(nsColor: .separatorColor),
-                                          lineWidth: model.current == board.id ? 2.5 : 1)
-                    }
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open \(board.name)")
-            .overlay(alignment: .topTrailing) {
-                if isHovering {
-                    Button { actions.trash(board.id) } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 20))
-                            .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.55))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(8)
-                    .help("Move to Trash")
-                    .accessibilityLabel("Delete \(board.name)")
                 }
-            }
-            .onHover { isHovering = $0 }
+                .onHover { isHovering = $0 }
             if model.renaming == board.id {
                 TextField("Name", text: $name)
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.center)
@@ -249,7 +340,47 @@ private struct BoardCard: View {
         Button("Open") { actions.open(board.id) }
         Button("Rename") { model.renaming = board.id }.disabled(!board.isReadable)
         Divider()
-        Button("Move to Trash", role: .destructive) { actions.trash(board.id) }
+        Button("Delete", role: .destructive) { actions.trash(board.id) }
+    }
+}
+
+/// A board in Recently Deleted: a click restores and opens it. Restore and Delete are always shown under it.
+private struct DeletedCard: View {
+    let board: BoardSummary
+    @ObservedObject var model: BoardsModel
+    let actions: BoardsActions
+
+    private var daysLeft: Int {
+        guard let deleted = board.deleted, deleted != .distantPast else { return 30 }
+        let left = Store.keepDeleted - Date().timeIntervalSince(deleted)
+        return max(1, Int((left / 86_400).rounded(.up)))
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button { actions.putBack(board.id, true) } label: { Thumbnail(board: board, model: model).opacity(0.75) }
+                .buttonStyle(.plain)
+                .disabled(!board.isReadable)
+                .accessibilityLabel("Restore and open \(board.name)")
+            Text(board.name).font(.system(size: 13, weight: .medium)).lineLimit(1).frame(height: 18)
+            Text(daysLeft == 1 ? "1 day left" : "\(daysLeft) days left")
+                .font(.system(size: 11)).foregroundStyle(Color(nsColor: .secondaryLabelColor))
+            HStack(spacing: 8) {
+                Button("Restore") { actions.putBack(board.id, false) }
+                    .help("Put it back with your boards")
+                    .accessibilityLabel("Restore \(board.name)")
+                Button("Delete") { actions.deleteForGood(board.id) }
+                    .help("Delete it permanently")
+                    .accessibilityLabel("Delete \(board.name) permanently")
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+        }
+        .contextMenu {
+            Button("Restore") { actions.putBack(board.id, false) }
+            Button("Restore and Open") { actions.putBack(board.id, true) }.disabled(!board.isReadable)
+            Divider()
+            Button("Delete Permanently…", role: .destructive) { actions.deleteForGood(board.id) }
+        }
     }
 }
 

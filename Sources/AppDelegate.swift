@@ -129,7 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         cameraNeedsSaving = false
         boardWasChanged = false
         boards.current = new.id
-        window.title = new.name
+        updateTitle()
+    }
+
+    /// The board's name above the drawing. Nothing in the overview, and nothing while the board has no name of its own.
+    private func updateTitle() {
+        window.title = isShowingBoards || board.name == BoardFile.defaultName ? "" : board.name
     }
 
     @objc func newBoard(_ sender: Any?) { open(nil) }
@@ -194,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if id == board.id {
                 guard name != board.name else { return }
                 board.name = name
-                if !isShowingBoards { window.title = name }
+                updateTitle()
                 boardWasChanged = true
                 try store.saveAndWait(board)
             } else {
@@ -207,13 +212,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let i = boards.boards.firstIndex(where: { $0.id == id }) { boards.boards[i].name = name }
     }
 
+    /// Moves a board to Recently Deleted.
     func trashBoard(_ id: UUID) {
         boards.waitUntilIdle()      // so that no preview is written into a folder that is moving
         do {
             try store.trash(id)
             if id == board.id { show(BoardFile(), camera: nil) }
-            boards.boards.removeAll { $0.id == id }
         } catch { NSAlert(error: error).runModal() }
+        boards.reloadLists(from: store)
+    }
+
+    /// Takes a board out of Recently Deleted, and opens it if asked.
+    func putBackBoard(_ id: UUID, open: Bool) {
+        boards.waitUntilIdle()
+        do {
+            try store.putBack(id)
+            boards.reloadLists(from: store)
+            if open { openBoard(id) }
+        } catch { NSAlert(error: error).runModal() }
+    }
+
+    /// Asks first, then deletes a board in Recently Deleted for good.
+    func askToDeleteBoard(_ id: UUID) {
+        let name = boards.deleted.first { $0.id == id }?.name ?? BoardFile.defaultName
+        confirm("Delete “\(name)” permanently?", button: "Delete") { [weak self] in self?.deleteBoardForGood(id) }
+    }
+
+    /// Asks first, then empties Recently Deleted for good.
+    func askToDeleteAll() {
+        let count = boards.deleted.count
+        guard count > 0 else { return }
+        confirm(count == 1 ? "Delete the board in Recently Deleted permanently?" : "Delete all \(count) boards in Recently Deleted permanently?",
+                button: "Delete All") { [weak self] in self?.deleteAllForGood() }
+    }
+
+    /// A question with a destructive button and Cancel, as a sheet on the window.
+    private func confirm(_ question: String, button: String, then action: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = question
+        alert.informativeText = "You can't undo this."
+        alert.addButton(withTitle: button).hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
+    }
+
+    /// Deletes a board in Recently Deleted for good, without asking.
+    func deleteBoardForGood(_ id: UUID) {
+        boards.waitUntilIdle()
+        do {
+            try store.deleteForGood(id)
+        } catch { NSAlert(error: error).runModal() }
+        boards.reloadLists(from: store)
+    }
+
+    /// Empties Recently Deleted for good, without asking.
+    func deleteAllForGood() {
+        boards.waitUntilIdle()
+        do {
+            try store.deleteAllForGood()
+        } catch { NSAlert(error: error).runModal() }
+        boards.reloadLists(from: store)
     }
 
     // MARK: Overview
@@ -229,15 +288,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if canvas.document.nodes.isEmpty, board.name == BoardFile.defaultName { boardWasChanged = false }
         boards.current = board.id
         boards.renaming = nil
-        window.title = ""     // the overview has its own heading
+        boards.showsDeleted = false
         let dark = canvas.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         boards.refresh(from: store, dark: dark)
         let view = NSHostingView(rootView: BoardsView(model: boards, actions: BoardsActions(
             new: { [weak self] in self?.newBoard(nil) }, open: { [weak self] in self?.openBoard($0) },
-            rename: { [weak self] in self?.renameBoard($0, to: $1) }, trash: { [weak self] in self?.trashBoard($0) },     // it goes to the Mac's Trash, so no question
+            rename: { [weak self] in self?.renameBoard($0, to: $1) },
+            trash: { [weak self] in self?.trashBoard($0) },     // it waits in Recently Deleted, so no question
+            putBack: { [weak self] in self?.putBackBoard($0, open: $1) },
+            deleteForGood: { [weak self] in self?.askToDeleteBoard($0) },
+            deleteAll: { [weak self] in self?.askToDeleteAll() },
             close: { [weak self] in
-                // Escape while renaming only cancels that.
-                if self?.boards.renaming != nil { self?.boards.renaming = nil } else { self?.hideOverview() }
+                guard let self else { return }
+                // Escape while renaming only cancels that, and in Recently Deleted it goes back to the boards.
+                if boards.renaming != nil { boards.renaming = nil }
+                else if boards.showsDeleted { boards.showsDeleted = false }
+                else { hideOverview() }
             })))
         guard let content = window.contentView else { return }
         content.subviews.forEach { $0.isHidden = true }     // the canvas must not get keys, clicks or drops meanwhile
@@ -246,6 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         view.autoresizingMask = [.width, .height]
         content.addSubview(view)
         overview = view
+        updateTitle()     // the overview has its own heading
         window.makeFirstResponder(view)
     }
 
@@ -253,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let view = overview else { return }
         overview = nil
         view.removeFromSuperview()
-        window.title = board.name
+        updateTitle()
         window.contentView?.subviews.forEach { $0.isHidden = false }
         window.makeFirstResponder(canvas)
     }
@@ -296,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
-        window.title = board.name
+        updateTitle()
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.delegate = self
