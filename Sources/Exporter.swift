@@ -59,11 +59,18 @@ struct Exporter {
     }
 }
 
-/// Runs a closure when a button in a panel is clicked.
-private final class ButtonAction: NSObject {
-    let run: () -> Void
-    init(_ run: @escaping () -> Void) { self.run = run }
-    @objc func perform(_ sender: Any?) { run() }
+/// A button that keeps its own action, so it still works when nothing else holds on to it (as in a save panel).
+private final class ActionButton: NSButton {
+    private var run: () -> Void = {}
+
+    convenience init(title: String, run: @escaping () -> Void) {
+        self.init(title: title, target: nil, action: nil)
+        self.run = run
+        target = self
+        action = #selector(clicked(_:))
+    }
+
+    @objc private func clicked(_ sender: Any?) { run() }
 }
 
 extension CanvasView {
@@ -107,18 +114,16 @@ extension CanvasView {
         what.addItems(withTitles: choices.map(\.title))
         what.setAccessibilityLabel("What to save")
         var wantsArea = false
-        let chooseArea = ButtonAction { [weak window] in
+        let button = ActionButton(title: "Choose an Area…") { [weak panel] in
             wantsArea = true
-            if let window { window.endSheet(panel, returnCode: .cancel) }
+            panel?.cancel(nil)      // closes the panel the way its own Cancel button does
         }
-        let button = NSButton(title: "Choose an Area…", target: chooseArea, action: #selector(ButtonAction.perform(_:)))
         let row = NSStackView(views: [NSTextField(labelWithString: "Save:"), what, button])
         row.spacing = 8
         row.edgeInsets = NSEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
         panel.accessoryView = row
 
         panel.beginSheetModal(for: window) { [weak self] response in
-            _ = chooseArea      // keeps the button working while the panel is open
             if wantsArea {
                 self?.state.tool = .area
                 self?.state.show(message: "Drag over the area you want, then press ⌘S")

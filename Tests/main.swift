@@ -762,6 +762,16 @@ do {
     check(abs(screen.pixelsWide - Int(canvas.bounds.width * 2)) <= 1, "the window is saved as sharp as it is shown")
     key("v")
     check(canvas.overlay.area == nil, "another tool forgets the area")
+    canvas.saveAs(nil)
+    wait(1)
+    let savePanel = window.attachedSheet as? NSSavePanel
+    let chooseButton = (savePanel?.accessoryView as? NSStackView)?.views.compactMap { $0 as? NSButton }.first { $0.title.hasPrefix("Choose an Area") }
+    check(savePanel != nil && chooseButton != nil, "Save As offers Choose an Area")
+    chooseButton?.performClick(nil)
+    wait(1)
+    check(window.attachedSheet == nil && canvas.state.tool == .area, "Choose an Area closes the dialog and switches to the area tool")
+    if let sheet = window.attachedSheet { window.endSheet(sheet) }
+    key("v")
 
     // A sticky note, typed, selected and thrown away with the trash button, leaves nothing behind.
     canvas.state.paper = .black
