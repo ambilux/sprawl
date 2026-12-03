@@ -1,0 +1,6 @@
+build.noindex/
+.DS_Store
+*.o
+.env*
+.handoffs/
+.claude/
