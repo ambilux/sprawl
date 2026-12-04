@@ -24,6 +24,9 @@ saved automatically. No accounts, no cloud, no AI. Open it and draw.
 
 If you prefer not to run a downloaded app, [build it yourself](#build-it-yourself) from the source code.
 
+**Updating:** Sprawl tells you when a new version is out. Download it the same way and replace Sprawl in your
+Applications folder. Your boards stay as they are.
+
 ## Features
 
 - **Infinite canvas** to pan and zoom as far as you like, or a page with a fixed size (A4, square, widescreen)
@@ -99,7 +102,12 @@ then they move to the Trash on your Mac.
 
 ## Privacy
 
-Sprawl has no network code at all. It collects nothing, sends nothing and needs no account. Nothing leaves your Mac.
+Sprawl collects nothing and needs no account. Your drawings never leave your Mac.
+
+The only time Sprawl goes online is to check for a new version, at most once a day. It asks GitHub for the latest
+release and sends nothing about you or your drawings: no cookies, no ID, no usage data. Like any website, GitHub sees
+your IP address. To turn this off, uncheck **Sprawl > Check for Updates Automatically**. You can still check by hand
+with **Sprawl > Check for Updates…**. All of this is in [Sources/Updates.swift](Sources/Updates.swift).
 
 ## Build it yourself
 

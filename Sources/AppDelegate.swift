@@ -26,6 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let boards = BoardsModel()
     private var overview: NSView?
     private(set) lazy var shortcut = GlobalShortcut { [weak self] in self?.toggleFromAnywhere() }
+    let updates = Updates()
+    private var updateTimer: Timer?
+    /// Found while the window was hidden: told about the next time it shows.
+    private var waitingUpdate: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSEvent.isMouseCoalescingEnabled = false    // more points per second, smoother lines
@@ -38,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.makeFirstResponder(canvas)
         NSApp.activate()
         if !shortcut.start() { warnAboutShortcut() }
+        checkForUpdatesIfDue()
+        // Sprawl can stay open for days in the background, so it looks again now and then.
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in self?.checkForUpdatesIfDue() }
     }
 
     /// With the global shortcut on, the app stays ready in the background.
@@ -66,6 +73,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)     // the polite version may be refused when another app is in front
+        if let version = waitingUpdate { waitingUpdate = nil; tellAboutUpdate(version) }
+    }
+
+    // MARK: Updates
+
+    private func checkForUpdatesIfDue() {
+        updates.checkIfDue { [weak self] version in
+            guard let self else { return }
+            if window.isVisible, !window.isMiniaturized, window.attachedSheet == nil { tellAboutUpdate(version) }
+            else { waitingUpdate = version }
+        }
+    }
+
+    @objc func checkForUpdates(_ sender: Any?) {
+        updates.check { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .newer(let version): tellAboutUpdate(version)
+            case .upToDate: tell("Sprawl is up to date.", "You have the newest version, \(updates.current).")
+            case .failed: tell("Sprawl could not check for updates.", "GitHub could not be reached. Please try again later.")
+            }
+        }
+    }
+
+    @objc func toggleAutomaticUpdates(_ sender: Any?) { updates.isAutomatic.toggle() }
+
+    /// A calm question with Download and Later. Download opens the release page in the browser.
+    private func tellAboutUpdate(_ version: String) {
+        let alert = NSAlert()
+        alert.messageText = "Sprawl \(version) is available."
+        alert.informativeText = "You have \(updates.current). Download the new version, then replace Sprawl in your Applications folder. Your boards stay as they are."
+        alert.addButton(withTitle: "Download")
+        alert.addButton(withTitle: "Later")
+        present(alert) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(Updates.releasesPage) } }
+    }
+
+    private func tell(_ message: String, _ info: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = info
+        present(alert) { _ in }
+    }
+
+    /// As a sheet on the window when it is showing, otherwise on its own.
+    private func present(_ alert: NSAlert, then done: @escaping (NSApplication.ModalResponse) -> Void) {
+        if window.isVisible, !window.isMiniaturized, window.attachedSheet == nil { alert.beginSheetModal(for: window, completionHandler: done) }
+        else { done(alert.runModal()) }
     }
 
     @objc func pickShortcut(_ sender: NSMenuItem) {
@@ -80,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if item.action == #selector(pickShortcut(_:)) {
             item.state = GlobalShortcut.Choice.allCases[item.tag] == shortcut.choice ? .on : .off
         }
+        if item.action == #selector(toggleAutomaticUpdates(_:)) { item.state = updates.isAutomatic ? .on : .off }
         return true
     }
 
@@ -447,6 +502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         menu("Sprawl", [
             item("About Sprawl", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("Check for Updates…", #selector(checkForUpdates(_:))),
+            item("Check for Updates Automatically", #selector(toggleAutomaticUpdates(_:))),
             .separator(),
             list("Open From Anywhere", GlobalShortcut.Choice.allCases.map(\.title), #selector(pickShortcut(_:))),
             .separator(),

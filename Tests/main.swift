@@ -1,6 +1,7 @@
 import AppKit
 
 // Simple checks without XCTest (which needs Xcode).
+setenv("SPRAWL_NO_NETWORK", "1", 1)     // nothing here goes online, not even the update check
 var failures = 0
 func check(_ ok: Bool, _ what: String) {
     print(ok ? "  ok    \(what)" : "  FAIL  \(what)")
@@ -288,6 +289,50 @@ do {
     let data = image?.dataProvider?.data as Data?
     let corner = data.map { $0[(63 * image!.bytesPerRow) + 63 * 4 + 3] }     // alpha of the far corner
     check(corner == 0, "a drawn tile is see-through where nothing is drawn")
+}
+
+print("Updates")
+do {
+    func release(_ tag: String, draft: Bool = false) -> Data { try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": false]) }
+    check(Updates.version(fromRelease: release("v0.2.1")) == "0.2.1" && Updates.version(fromRelease: release("0.3")) == "0.3", "reads the version of a release")
+    check(Updates.version(fromRelease: release("v1.0-beta")) == nil && Updates.version(fromRelease: release("v2", draft: true)) == nil
+          && Updates.version(fromRelease: Data("<html>".utf8)) == nil, "ignores drafts and anything that is not a version")
+    check(Updates.isNewer("0.2.1", than: "0.2") && Updates.isNewer("0.10", than: "0.9") && !Updates.isNewer("0.2", than: "0.2.0")
+          && !Updates.isNewer("0.1.1", than: "0.2"), "compares versions by number")
+
+    let suite = "sprawl-test-\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let updates = Updates(current: "0.2", defaults: defaults)
+    var asked = 0, latest = "v0.2.1", found: [String] = []
+    updates.fetch = { asked += 1; $0(release(latest)) }
+    func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    let start = Date()
+    check(updates.isAutomatic, "automatic checks are on at first")
+    updates.fetch = { $0(nil) }
+    updates.checkIfDue(now: start.addingTimeInterval(-60)) { found.append($0) }; settle()
+    updates.fetch = { asked += 1; $0(release(latest)) }
+    updates.checkIfDue(now: start) { found.append($0) }; settle()
+    check(asked == 1 && found == ["0.2.1"], "offline, it tries again; then a newer version is found")
+    updates.checkIfDue(now: start.addingTimeInterval(3600)) { found.append($0) }; settle()
+    check(asked == 1, "at most once a day")
+    updates.checkIfDue(now: start.addingTimeInterval(Updates.interval + 1)) { found.append($0) }; settle()
+    check(asked == 2 && found == ["0.2.1"], "each version is mentioned only once")
+    latest = "v0.3"
+    updates.checkIfDue(now: start.addingTimeInterval(2 * Updates.interval + 2)) { found.append($0) }; settle()
+    check(found == ["0.2.1", "0.3"], "but the next one is")
+    updates.isAutomatic = false
+    updates.checkIfDue(now: start.addingTimeInterval(9 * Updates.interval)) { found.append($0) }; settle()
+    check(asked == 3, "turned off, it never asks by itself")
+    var result: Updates.Result?
+    updates.check { result = $0 }; settle()
+    check(result == .newer("0.3"), "but Check for Updates still works")
+    updates.fetch = { $0(nil) }
+    updates.check { result = $0 }; settle()
+    check(result == .failed, "no answer is reported as such")
+    latest = "v0.2"
+    updates.fetch = { $0(release(latest)) }
+    updates.check { result = $0 }; settle()
+    check(result == .upToDate, "the same version is up to date")
 }
 
 print("Saving")
