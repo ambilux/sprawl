@@ -4,12 +4,18 @@ import Foundation
 /// This is the only network code in Sprawl. It sends nothing about the user or their drawings: one plain request
 /// for the latest release, without cookies, cache or a detailed User-Agent.
 final class Updates {
-    /// Where people download a new version.
-    static let releasesPage = URL(string: "https://github.com/ambilux/sprawl/releases/latest")!
-    private static let latestRelease = URL(string: "https://api.github.com/repos/ambilux/sprawl/releases/latest")!
+    /// Sprawl's repository by its number, which GitHub never changes or gives to anyone else: renaming the account
+    /// or the repository can't break the check, and nobody who later takes the old name can pose as Sprawl.
+    private static let latestRelease = URL(string: "https://api.github.com/repositories/1482665208/releases/latest")!
     static let interval: TimeInterval = 24 * 60 * 60
 
-    enum Result: Equatable { case newer(String), upToDate, failed }
+    /// A newer version and the page to download it from, as GitHub names it today.
+    struct Release: Equatable {
+        var version: String
+        var page: URL
+    }
+
+    enum Result: Equatable { case newer(Release), upToDate, failed }
 
     let current: String
     private let defaults: UserDefaults
@@ -41,15 +47,15 @@ final class Updates {
 
     /// Checks if automatic checks are on and the last one was long enough ago. `found` gets a newer version
     /// that was not mentioned before, on the main thread.
-    func checkIfDue(now: Date = Date(), found: @escaping (String) -> Void) {
+    func checkIfDue(now: Date = Date(), found: @escaping (Release) -> Void) {
         guard isAutomatic else { return }
         if let last = lastCheck, last <= now, now.timeIntervalSince(last) < Updates.interval { return }
         check { [weak self] result in
             guard let self, result != .failed else { return }      // offline: tried again on the next occasion
             lastCheck = now
-            guard case .newer(let version) = result, version != announced else { return }
-            announced = version
-            found(version)
+            guard case .newer(let release) = result, release.version != announced else { return }
+            announced = release.version
+            found(release)
         }
     }
 
@@ -58,8 +64,8 @@ final class Updates {
         let current = current
         fetch { data in
             let result: Result
-            if let data, let latest = Updates.version(fromRelease: data) {
-                result = Updates.isNewer(latest, than: current) ? .newer(latest) : .upToDate
+            if let data, let latest = Updates.release(from: data) {
+                result = Updates.isNewer(latest.version, than: current) ? .newer(latest) : .upToDate
             } else {
                 result = .failed
             }
@@ -67,15 +73,19 @@ final class Updates {
         }
     }
 
-    /// "v0.2.1" from GitHub's answer becomes "0.2.1". Nil for anything that is not a plain version number.
-    static func version(fromRelease data: Data) -> String? {
+    /// Reads GitHub's answer: "v0.2.1" becomes "0.2.1", and the release page must be a plain page on github.com.
+    /// Nil for drafts and anything that is not a plain version number.
+    static func release(from data: Data) -> Release? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               json["draft"] as? Bool != true, json["prerelease"] as? Bool != true,
-              var tag = json["tag_name"] as? String else { return nil }
-        if tag.hasPrefix("v") { tag.removeFirst() }
-        let parts = tag.split(separator: ".", omittingEmptySubsequences: false)
+              let tag = json["tag_name"] as? String, let link = json["html_url"] as? String,
+              let page = URL(string: link), page.scheme == "https", page.host == "github.com", page.user == nil, page.port == nil,
+              page.query == nil, page.fragment == nil,
+              page.pathComponents.count == 6, Array(page.pathComponents[3...]) == ["releases", "tag", tag] else { return nil }
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         guard (1...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && Int($0) != nil }) else { return nil }
-        return tag
+        return Release(version: version, page: page)
     }
 
     /// 0.10 is newer than 0.9, and 0.2.1 is newer than 0.2.

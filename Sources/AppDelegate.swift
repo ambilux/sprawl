@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let updates = Updates()
     private var updateTimer: Timer?
     /// Found while the window was hidden: told about the next time it shows.
-    private var waitingUpdate: String?
+    private var waitingUpdate: Updates.Release?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSEvent.isMouseCoalescingEnabled = false    // more points per second, smoother lines
@@ -73,16 +73,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)     // the polite version may be refused when another app is in front
-        if let version = waitingUpdate { waitingUpdate = nil; tellAboutUpdate(version) }
+        if let release = waitingUpdate { waitingUpdate = nil; tellAboutUpdate(release) }
     }
 
     // MARK: Updates
 
     private func checkForUpdatesIfDue() {
-        updates.checkIfDue { [weak self] version in
+        updates.checkIfDue { [weak self] release in
             guard let self else { return }
-            if window.isVisible, !window.isMiniaturized, window.attachedSheet == nil { tellAboutUpdate(version) }
-            else { waitingUpdate = version }
+            if window.isVisible, !window.isMiniaturized, window.attachedSheet == nil { tellAboutUpdate(release) }
+            else { waitingUpdate = release }
         }
     }
 
@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         updates.check { [weak self] result in
             guard let self else { return }
             switch result {
-            case .newer(let version): tellAboutUpdate(version)
+            case .newer(let release): tellAboutUpdate(release)
             case .upToDate: tell("Sprawl is up to date.", "You have the newest version, \(updates.current).")
             case .failed: tell("Sprawl could not check for updates.", "GitHub could not be reached. Please try again later.")
             }
@@ -100,13 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func toggleAutomaticUpdates(_ sender: Any?) { updates.isAutomatic.toggle() }
 
     /// A calm question with Download and Later. Download opens the release page in the browser.
-    private func tellAboutUpdate(_ version: String) {
+    private func tellAboutUpdate(_ release: Updates.Release) {
         let alert = NSAlert()
-        alert.messageText = "Sprawl \(version) is available."
+        alert.messageText = "Sprawl \(release.version) is available."
         alert.informativeText = "You have \(updates.current). Download the new version, then replace Sprawl in your Applications folder. Your boards stay as they are."
         alert.addButton(withTitle: "Download")
         alert.addButton(withTitle: "Later")
-        present(alert) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(Updates.releasesPage) } }
+        present(alert) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(release.page) } }
     }
 
     private func tell(_ message: String, _ info: String) {

@@ -293,10 +293,19 @@ do {
 
 print("Updates")
 do {
-    func release(_ tag: String, draft: Bool = false) -> Data { try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": false]) }
-    check(Updates.version(fromRelease: release("v0.2.1")) == "0.2.1" && Updates.version(fromRelease: release("0.3")) == "0.3", "reads the version of a release")
-    check(Updates.version(fromRelease: release("v1.0-beta")) == nil && Updates.version(fromRelease: release("v2", draft: true)) == nil
-          && Updates.version(fromRelease: Data("<html>".utf8)) == nil, "ignores drafts and anything that is not a version")
+    func release(_ tag: String, draft: Bool = false, page: String? = nil) -> Data {
+        try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": false,
+                                                     "html_url": page ?? "https://github.com/someone/sprawl/releases/tag/\(tag)"])
+    }
+    check(Updates.release(from: release("v0.2.1"))?.version == "0.2.1" && Updates.release(from: release("0.3"))?.version == "0.3", "reads the version of a release")
+    check(Updates.release(from: release("v1.0-beta")) == nil && Updates.release(from: release("v2", draft: true)) == nil
+          && Updates.release(from: Data("<html>".utf8)) == nil, "ignores drafts and anything that is not a version")
+    check(Updates.release(from: release("v0.3", page: "https://github.com/renamed/sprawl/releases/tag/v0.3"))?.page.absoluteString
+          == "https://github.com/renamed/sprawl/releases/tag/v0.3", "the download page is the one GitHub names, even after a rename")
+    check(["https://example.com/a/b/releases/tag/v0.3", "http://github.com/a/b/releases/tag/v0.3", "https://github.com.evil.com/a/b/releases/tag/v0.3",
+           "https://github.com/a/b/releases/tag/v0.4", "https://github.com/a/b/archive/v0.3.zip", "https://user@github.com/a/b/releases/tag/v0.3",
+           "https://github.com/a/b/releases/tag/v0.3?x=1"].allSatisfy { Updates.release(from: release("v0.3", page: $0)) == nil },
+          "any other link is not opened")
     check(Updates.isNewer("0.2.1", than: "0.2") && Updates.isNewer("0.10", than: "0.9") && !Updates.isNewer("0.2", than: "0.2.0")
           && !Updates.isNewer("0.1.1", than: "0.2"), "compares versions by number")
 
@@ -309,23 +318,23 @@ do {
     let start = Date()
     check(updates.isAutomatic, "automatic checks are on at first")
     updates.fetch = { $0(nil) }
-    updates.checkIfDue(now: start.addingTimeInterval(-60)) { found.append($0) }; settle()
+    updates.checkIfDue(now: start.addingTimeInterval(-60)) { found.append($0.version) }; settle()
     updates.fetch = { asked += 1; $0(release(latest)) }
-    updates.checkIfDue(now: start) { found.append($0) }; settle()
+    updates.checkIfDue(now: start) { found.append($0.version) }; settle()
     check(asked == 1 && found == ["0.2.1"], "offline, it tries again; then a newer version is found")
-    updates.checkIfDue(now: start.addingTimeInterval(3600)) { found.append($0) }; settle()
+    updates.checkIfDue(now: start.addingTimeInterval(3600)) { found.append($0.version) }; settle()
     check(asked == 1, "at most once a day")
-    updates.checkIfDue(now: start.addingTimeInterval(Updates.interval + 1)) { found.append($0) }; settle()
+    updates.checkIfDue(now: start.addingTimeInterval(Updates.interval + 1)) { found.append($0.version) }; settle()
     check(asked == 2 && found == ["0.2.1"], "each version is mentioned only once")
     latest = "v0.3"
-    updates.checkIfDue(now: start.addingTimeInterval(2 * Updates.interval + 2)) { found.append($0) }; settle()
+    updates.checkIfDue(now: start.addingTimeInterval(2 * Updates.interval + 2)) { found.append($0.version) }; settle()
     check(found == ["0.2.1", "0.3"], "but the next one is")
     updates.isAutomatic = false
-    updates.checkIfDue(now: start.addingTimeInterval(9 * Updates.interval)) { found.append($0) }; settle()
+    updates.checkIfDue(now: start.addingTimeInterval(9 * Updates.interval)) { found.append($0.version) }; settle()
     check(asked == 3, "turned off, it never asks by itself")
     var result: Updates.Result?
     updates.check { result = $0 }; settle()
-    check(result == .newer("0.3"), "but Check for Updates still works")
+    check(result == .newer(Updates.Release(version: "0.3", page: URL(string: "https://github.com/someone/sprawl/releases/tag/v0.3")!)), "but Check for Updates still works")
     updates.fetch = { $0(nil) }
     updates.check { result = $0 }; settle()
     check(result == .failed, "no answer is reported as such")
