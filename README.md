@@ -29,7 +29,7 @@ Applications folder. Your boards stay as they are.
 
 ## Features
 
-- **Infinite canvas** to pan and zoom as far as you like, or a page with a fixed size (A4, square, widescreen)
+- **Infinite canvas** to pan as far as you like and zoom from 0.2% to 6400%, or a page with a fixed size (A4, square, widescreen)
 - **Pen, marker and highlighter**, eraser, paint bucket and eyedropper
 - **Shapes and arrows**, text and sticky notes
 - **Pictures**: paste or drop them in, then resize, rotate and draw on them
@@ -60,7 +60,8 @@ Every tool has a single-letter key: V select, P pen, E eraser, S shapes, T text,
 | I | Eyedropper (Escape cancels) |
 | C | Select an area to copy or save (Escape forgets it) |
 | 1–9 | Colors |
-| Shift while drawing | Straight line, square, circle |
+| Shift while drawing a shape | Straight line, square, circle |
+| Shift + drag with the pen | Select instead of drawing (the selection tool stays on; P draws again) |
 | Shift + click | Add to or remove from the selection |
 | Shift while resizing | Shapes keep their ratio, everything else stretches freely (except text) |
 | Drag a side handle | Stretch in one direction (not for text) |
@@ -127,7 +128,9 @@ ditto build.noindex/Sprawl.app /Applications/Sprawl.app
 
 ## Development
 
-`./test.sh` builds and runs the automated checks. They briefly open a window and use a temporary data folder.
+`./test.sh` builds and runs the automated checks. They run in the background without showing a window and use a temporary data folder.
+`SPRAWL_BENCHMARK=<folder> build.noindex/Sprawl.app/Contents/MacOS/Sprawl` measures how smoothly the canvas moves:
+in an invisible window it moves test drawings quickly back and forth by itself and writes one line per frame into that folder.
 The icon and the banner are drawn by `Resources/make-artwork.swift`.
 `./release.sh` packs the app as `build.noindex/Sprawl-<version>.zip` for a GitHub release.
 `./screenshots.sh` makes the screenshots above with the real app code and made-up drawings in a temporary data folder.

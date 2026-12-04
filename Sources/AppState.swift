@@ -177,7 +177,8 @@ final class AppState: ObservableObject {
     @Published var erasesWholeStrokes = false
     /// For shapes: do the color buttons change the fill or the border?
     @Published var colorsFill = false
-    @Published var zoom: CGFloat = 1
+    /// Changes many times a second while zooming, so only the zoom display watches it.
+    let zoom = Zoom()
     @Published var canUndo = false
     @Published var canRedo = false
     @Published var selection: SelectionInfo?
@@ -333,4 +334,10 @@ final class AppState: ObservableObject {
         }
         return true
     }
+}
+
+/// The zoom level shown in the corner, kept apart from `AppState`: otherwise every toolbar would be
+/// redrawn many times a second while zooming.
+final class Zoom: ObservableObject {
+    @Published var scale: CGFloat = 1
 }

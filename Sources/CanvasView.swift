@@ -13,8 +13,26 @@ final class CanvasView: NSView, NSMenuItemValidation {
     var onCameraChange: (() -> Void)?
 
     private(set) var camera = Camera() {
-        didSet { if camera != oldValue { cameraDidChange() } }
+        didSet {
+            if !isFollowing { moves = [] }     // set directly: whatever the trackpad was still about to do is outdated
+            if camera != oldValue { cameraDidChange() }
+        }
     }
+
+    /// Trackpad moves waiting to be shown, each with the time the trackpad made it. The events come unevenly, often two
+    /// within one frame of the screen and then none: showing the latest one made the view stand still for a frame and
+    /// then jump. So each frame shows where the moves had got to `moveDelay` earlier, read between the two events around it.
+    private var moves: [(time: TimeInterval, camera: Camera)] = []
+    /// A little more than one trackpad event (8 ms), so there is nearly always an event after the moment shown.
+    static var moveDelay: TimeInterval = 0.010
+    private var isFollowing = false
+    private lazy var frameLink: CADisplayLink = {
+        let link = displayLink(target: self, selector: #selector(nextFrame(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        return link
+    }()
 
     enum Drag {
         case pan(last: NSPoint)
@@ -36,7 +54,17 @@ final class CanvasView: NSView, NSMenuItemValidation {
     var editor: TextEditor?
 
     /// The edges of the board, if it has any.
-    private(set) var page: Page? { didSet { overlay.page = page?.rect } }
+    private(set) var page: Page? { didSet { overlay.page = page?.rect; updateDesk() } }
+    /// Covers everything around the page. A shape the screen draws by itself: painted by hand, the whole cover had to
+    /// be drawn again for every frame of a move, and the first move waited 20 to 36 ms for it.
+    private let desk: CAShapeLayer = {
+        let layer = CAShapeLayer()
+        layer.fillRule = .evenOdd
+        layer.anchorPoint = .zero
+        layer.actions = ["path": NSNull(), "fillColor": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer.isHidden = true
+        return layer
+    }()
     /// Replaced in tests, so they leave the real clipboard alone.
     var pasteboard = NSPasteboard.general
 
@@ -50,6 +78,8 @@ final class CanvasView: NSView, NSMenuItemValidation {
         }
     }
     private var spaceHeld = false
+    /// Shift + drag with the pen is selecting for the moment.
+    private var selectsForPen = false
     private var rawPoints: [CGPoint] = []       // canvas coordinates
     private var steadyPoint = CGPoint.zero
 
@@ -62,6 +92,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.addSublayer(tiles.host)
+        layer?.addSublayer(desk)
         overlay.autoresizingMask = [.width, .height]
         addSubview(overlay)
         overlay.pendingNodes = { [weak self] in self?.tiles.pending ?? [] }
@@ -143,6 +174,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         super.setFrameSize(newSize)
         overlay.frame = bounds
         tiles.setCamera(camera, viewSize: bounds.size)
+        updateDesk()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -160,6 +192,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         updateAppearance()
         window?.appearance = state.paper.appearance
         NotificationCenter.default.addObserver(self, selector: #selector(releaseKeys), name: NSWindow.didResignKeyNotification, object: window)
+        if window != nil { _ = frameLink }      // made now, it would hold up the first move by about 25 ms
     }
 
     private func updateAppearance() {
@@ -169,15 +202,28 @@ final class CanvasView: NSView, NSMenuItemValidation {
         tiles.host.backgroundColor = TileRenderer.background(dark: dark)
         overlay.dark = dark
         overlay.needsDisplay = true
+        updateDesk()
+    }
+
+    private func updateDesk() {
+        desk.isHidden = page == nil
+        guard let page else { return }
+        desk.frame = bounds
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        path.addRect(camera.toView(page.rect))
+        desk.path = path
+        desk.fillColor = Page.deskColor(dark: overlay.dark)
     }
 
     // MARK: Moving around
 
     private func cameraDidChange() {
         tiles.setCamera(camera, viewSize: bounds.size)
+        updateDesk()
         overlay.camera = camera
         editor?.layout(camera: camera)
-        if state.zoom != camera.scale { state.zoom = camera.scale }
+        if state.zoom.scale != camera.scale { state.zoom.scale = camera.scale }
         if selection.isEmpty == false { updateSelectionInfo() }
         onCameraChange?()
     }
@@ -186,20 +232,74 @@ final class CanvasView: NSView, NSMenuItemValidation {
         if let drag, case .pan = drag {} else if drag != nil { return }   // don't move the paper mid-stroke
         if event.modifierFlags.contains(.command) {
             let amount = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.01 : event.scrollingDeltaY * 0.1
-            camera.zoom(to: camera.scale * exp(amount), around: convert(event.locationInWindow, from: nil))
+            let anchor = convert(event.locationInWindow, from: nil)
+            move(event) { $0.zoom(to: $0.scale * exp(amount), around: anchor) }
             return
         }
         let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
-        pan(by: CGPoint(x: event.scrollingDeltaX * factor, y: event.scrollingDeltaY * factor))
+        pan(by: CGPoint(x: event.scrollingDeltaX * factor, y: event.scrollingDeltaY * factor), event)
     }
 
-    private func pan(by delta: CGPoint) {
-        camera.origin = camera.origin - delta * (1 / camera.scale)
+    private func pan(by delta: CGPoint, _ event: NSEvent) {
+        move(event) { $0.origin = $0.origin - delta * (1 / $0.scale) }
     }
 
     override func magnify(with event: NSEvent) {
         guard drag == nil else { return }
-        camera.zoom(to: camera.scale * (1 + event.magnification), around: convert(event.locationInWindow, from: nil))
+        let anchor = convert(event.locationInWindow, from: nil)
+        move(event) { $0.zoom(to: $0.scale * (1 + event.magnification), around: anchor) }
+    }
+
+    /// Trackpad, mouse wheel and space + drag: shown in step with the screen, if the window is on one.
+    private func move(_ event: NSEvent, _ change: (inout Camera) -> Void) {
+        var next = moves.last?.camera ?? camera
+        change(&next)
+        guard window?.occlusionState.contains(.visible) == true else { camera = next; return }
+        // Events made up in code may carry no time.
+        let now = CACurrentMediaTime()
+        var time = abs(event.timestamp - now) < 0.25 ? min(event.timestamp, now) : now
+        if let last = moves.last {
+            time = max(time, last.time)
+        } else {
+            moves = [(time - CanvasView.moveDelay, camera)]     // from where the view is, spread over about one event
+        }
+        moves.append((time, next))
+        quietFrames = 0
+        frameLink.isPaused = false
+    }
+
+    private var quietFrames = 0
+    /// For the benchmark: every frame of the screen while the view moves.
+    var onFrame: ((CADisplayLink) -> Void)?
+
+    @objc private func nextFrame(_ link: CADisplayLink) {
+        defer { onFrame?(link) }
+        guard !moves.isEmpty else {
+            // Keeps going a little between two moves, so the screen stays at its full speed; then rests.
+            quietFrames += 1
+            if quietFrames > 30 { frameLink.isPaused = true }
+            return
+        }
+        quietFrames = 0
+        isFollowing = true
+        camera = CanvasView.follow(&moves, at: link.timestamp - CanvasView.moveDelay)
+        isFollowing = false
+    }
+
+    /// Where the moves had got to at `moment`, between the two around it. Forgets moves that are no longer needed,
+    /// all of them once the last one is reached.
+    static func follow(_ moves: inout [(time: TimeInterval, camera: Camera)], at moment: TimeInterval) -> Camera {
+        while moves.count > 1, moves[1].time <= moment { moves.removeFirst() }
+        guard moves.count > 1 else { return moves.removeFirst().camera }
+        let a = moves[0], b = moves[1]
+        let f = max(0, min(1, (moment - a.time) / max(b.time - a.time, 1e-6)))
+        return Camera(origin: a.camera.origin + (b.camera.origin - a.camera.origin) * f,
+                      scale: a.camera.scale + (b.camera.scale - a.camera.scale) * f)
+    }
+
+    /// Shows the waiting trackpad moves right away.
+    func settleMovement() {
+        if let last = moves.last { camera = last.camera }
     }
 
     var viewCenter: CGPoint { bounds.center }
@@ -244,8 +344,13 @@ final class CanvasView: NSView, NSMenuItemValidation {
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
         guard drag == nil else { return }
+        settleMovement()        // so the click lands where it is seen
+        if isInTitleBar(convert(event.locationInWindow, from: nil)) {
+            if event.clickCount == 2 { titleBarDoubleClicked() } else { window?.performDrag(with: event) }
+            return
+        }
+        window?.makeFirstResponder(self)
         if spaceHeld {
             drag = .pan(last: event.locationInWindow)
             NSCursor.closedHand.set()
@@ -262,6 +367,11 @@ final class CanvasView: NSView, NSMenuItemValidation {
             return
         }
         switch state.tool {
+        case .draw where event.modifierFlags.contains(.shift):
+            // Shift + drag with the pen selects, as with the selection tool, which stays on to move what was caught.
+            state.tool = .select
+            selectsForPen = true
+            selectMouseDown(event, at: p)
         case .draw:
             drag = .draw
             rawPoints = [p]
@@ -294,7 +404,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         switch drag {
         case .pan(let last):
             let now = event.locationInWindow
-            pan(by: CGPoint(x: now.x - last.x, y: last.y - now.y))
+            pan(by: CGPoint(x: now.x - last.x, y: last.y - now.y), event)
             drag = .pan(last: now)
         case .draw:
             guard p.distance(to: rawPoints.last!) * camera.scale > 0.3 else { return }
@@ -322,6 +432,10 @@ final class CanvasView: NSView, NSMenuItemValidation {
         if case .draw = drag, rawPoints.count > 1 { rawPoints.append(canvasPoint(event)) }
         if case .move(_, let clicked) = drag, transform == nil { selection = clicked.map { [$0] } ?? [] }
         finishDrag()
+        if selectsForPen {
+            selectsForPen = false
+            if selection.isEmpty { state.tool = .draw }     // caught nothing: keep drawing
+        }
         updateCursor()
     }
 
@@ -466,6 +580,24 @@ final class CanvasView: NSView, NSMenuItemValidation {
         }
     }
 
+    // MARK: Title bar
+
+    /// The strip under the invisible title bar works like a title bar: it moves the window and never draws.
+    func isInTitleBar(_ point: CGPoint) -> Bool {
+        guard let window else { return false }
+        let titleBar = window.frame.height - window.contentLayoutRect.height     // 0 in full screen
+        return point.y < titleBar
+    }
+
+    /// Does what a double-click on a title bar does, as set in System Settings > Desktop & Dock.
+    private func titleBarDoubleClicked() {
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "None": break
+        case "Minimize": window?.performMiniaturize(nil)
+        default: window?.performZoom(nil)
+        }
+    }
+
     // MARK: Cursor
 
     override func updateTrackingAreas() {
@@ -487,6 +619,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         }
         if case .pan = drag { NSCursor.closedHand.set(); return }
         if spaceHeld { NSCursor.openHand.set(); return }
+        if drag == nil, isInTitleBar(convert(point, from: nil)) { NSCursor.arrow.set(); return }
         switch state.tool {
         case .draw, .shape, .note, .fill, .area: NSCursor.crosshair.set()
         case .eyedropper: eyedropperCursor(at: camera.toCanvas(convert(point, from: nil))).set()
@@ -535,13 +668,13 @@ final class OverlayView: NSView {
     var snapshot: (pieces: [(image: CGImage, area: CGRect)], change: FrameChange)? { didSet { needsDisplay = true } }
     var handles: Handles? { didSet { if handles != oldValue { needsDisplay = true } } }
     var marquee: CGRect? { didSet { if marquee != oldValue { needsDisplay = true } } }
-    /// Everything around the page is covered, also what sticks out of it.
+    /// What sticks out of the page is not shown (the canvas covers what lies around it).
     var page: CGRect? { didSet { if page != oldValue { needsDisplay = true } } }
     /// The area chosen for copying or saving.
     var area: CGRect? { didSet { if area != oldValue { needsDisplay = true } } }
 
     private var hasContent: Bool {
-        !liveNodes.isEmpty || handles != nil || marquee != nil || snapshot != nil || page != nil || area != nil || !pendingNodes().isEmpty
+        !liveNodes.isEmpty || handles != nil || marquee != nil || snapshot != nil || area != nil || !pendingNodes().isEmpty
     }
 
     override var isFlipped: Bool { true }
@@ -565,10 +698,12 @@ final class OverlayView: NSView {
         guard hasContent, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let area = camera.toCanvas(dirtyRect)
         ctx.saveGState()
+        if let page { ctx.clip(to: camera.toView(page)) }
         ctx.scaleBy(x: camera.scale, y: camera.scale)
         ctx.translateBy(x: -camera.origin.x, y: -camera.origin.y)
         for node in pendingNodes() + liveNodes where node.bounds.intersects(area) {
-            node.draw(in: ctx, dark: dark, minWidth: TileRenderer.minLineWidth / camera.scale)
+            node.draw(in: ctx, dark: dark, minWidth: TileRenderer.minLineWidth / camera.scale,
+                      pixels: camera.scale * (window?.backingScaleFactor ?? 2))
         }
         if let snapshot {
             let o = snapshot.change.map(.zero)
@@ -584,7 +719,6 @@ final class OverlayView: NSView {
         }
         ctx.restoreGState()
 
-        if let page { Page.coverOutside(of: camera.toView(page), in: bounds, ctx: ctx, dark: dark) }
         let accent = NSColor.controlAccentColor
         if let chosen = self.area {
             let rect = camera.toView(chosen)

@@ -291,6 +291,67 @@ do {
     check(corner == 0, "a drawn tile is see-through where nothing is drawn")
 }
 
+print("Dense scribbles")
+do {
+    // Coloring in: hundreds of points going back and forth over a small spot.
+    let scribble = (0..<800).map { i -> CGPoint in
+        CGPoint(x: 5 + 30 * abs(sin(Double(i) * 0.4)), y: 5 + Double(i) * 0.04 + sin(Double(i) * 1.3))
+    }
+    // A long curve without sharp turns.
+    let spiral = (0..<400).map { i -> CGPoint in
+        let a = Double(i) * 0.05, r = 4 + Double(i) * 0.04
+        return CGPoint(x: 22 + cos(a) * r, y: 22 + sin(a) * r)
+    }
+    func node(_ points: [CGPoint], _ kind: Stroke.Kind = .pen) -> Node {
+        Node(Item(.stroke(Stroke(kind: kind, points: points, width: 3, color: .ink))))
+    }
+    // At 400 % on a 2x screen: 8 pixels per point.
+    func pixels(_ draw: (CGContext) -> Void) -> [UInt8] {
+        let ctx = CGContext(data: nil, width: 360, height: 360, bitsPerComponent: 8, bytesPerRow: 360 * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        ctx.scaleBy(x: 8, y: 8)
+        draw(ctx)
+        return Array(UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: 360 * 360 * 4))
+    }
+    func difference(_ a: [UInt8], _ b: [UInt8]) -> String? {
+        let d = zip(a, b).map { abs(Int($0) - Int($1)) }
+        let average = Double(d.reduce(0, +)) / Double(d.count)
+        let clearlyOff = d.filter { $0 > 64 }.count
+        return average < 0.2 && clearlyOff < 20 && a.contains { $0 > 0 } ? String(format: "%.2f of 255 off on average", average) : nil
+    }
+    let pen = node(scribble)
+    let pieces = pixels { pen.draw(in: $0, dark: false, minWidth: 0, pixels: 8) }
+    let inOneGo = pixels { ctx in
+        ctx.setStrokeColor(InkColor.ink.cgColor(dark: false))
+        ctx.setLineWidth(3)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.addLines(between: Geometry.flatten(scribble, tolerance: 0.25 / 8))
+        ctx.strokePath()
+    }
+    let scribbleResult = difference(inOneGo, pieces)
+    check(scribbleResult != nil, "a dense scribble looks the same in pieces as in one go (\(scribbleResult ?? "too different"))")
+    // Alpha is every 4th byte. Where a highlighter crosses itself, it must not get darker.
+    let highlighter = node(scribble, .highlighter)
+    let alphas = pixels { highlighter.draw(in: $0, dark: false, minWidth: 0, pixels: 8) }.enumerated().filter { $0.offset % 4 == 3 }.map(\.element)
+    check(Double(alphas.max()!) <= 0.36 * 255 && alphas.filter { $0 > 80 }.count > 10000,
+          "a highlighter scribble is evenly see-through, even where it crosses itself")
+    let spiralNode = node(spiral)
+    let exactCurve = pixels { ctx in
+        ctx.setStrokeColor(InkColor.ink.cgColor(dark: false))
+        ctx.setLineWidth(3)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.addPath(Geometry.smoothPath(through: spiral))
+        ctx.strokePath()
+    }
+    let result = difference(exactCurve, pixels { spiralNode.draw(in: $0, dark: false, minWidth: 0, pixels: 8) })
+    check(result != nil, "a long curve drawn in pieces follows the exact curve (\(result ?? "too different"))")
+    let dot = node([CGPoint(x: 20, y: 20)])
+    check(pixels { dot.draw(in: $0, dark: false, minWidth: 0, pixels: 8) }.contains { $0 > 0 }, "a single dot is still drawn")
+}
+
 print("Updates")
 do {
     func release(_ tag: String, draft: Bool = false, page: String? = nil) -> Data {
@@ -423,6 +484,13 @@ do {
     defer { try? FileManager.default.removeItem(at: root) }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    // Nothing of the test run shows on screen or takes the keyboard: every window, also sheets and the About
+    // window, is made see-through and lets the mouse pass, before it is drawn.
+    AppDelegate.staysInBackground = true
+    let hider = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.afterWaiting.rawValue, true, 0) { _, _ in
+        for window in app.windows where window.alphaValue != 0 { window.alphaValue = 0; window.ignoresMouseEvents = true }
+    }
+    CFRunLoopAddObserver(CFRunLoopGetMain(), hider, .commonModes)
 
     func wait(_ seconds: Double = 0.3) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
     func launch() -> (AppDelegate, NSWindow, CanvasView) {
@@ -434,6 +502,8 @@ do {
         return (delegate, window, window.contentView!.subviews.first as! CanvasView)
     }
     var (delegate, window, canvas) = launch()
+    check(canvas.isInTitleBar(CGPoint(x: 500, y: 10)) && !canvas.isInTitleBar(CGPoint(x: 500, y: 60)),
+          "the strip under the invisible title bar moves the window instead of drawing")
 
     func mouse(_ type: NSEvent.EventType, _ p: CGPoint, _ flags: NSEvent.ModifierFlags = [], clicks: Int = 1) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: canvas.convert(p, to: nil), modifierFlags: flags, timestamp: 0,
@@ -443,6 +513,7 @@ do {
         canvas.mouseDown(with: mouse(.leftMouseDown, points[0], flags))
         points.dropFirst().forEach { canvas.mouseDragged(with: mouse(.leftMouseDragged, $0, flags)) }
         canvas.mouseUp(with: mouse(.leftMouseUp, points.last!, flags))
+        canvas.settleMovement()
     }
     func key(_ text: String, up: Bool = false) {
         let event = NSEvent.keyEvent(with: up ? .keyUp : .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -453,6 +524,7 @@ do {
     func scroll(_ dx: Int32, _ dy: Int32) {
         let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)!
         canvas.scrollWheel(with: NSEvent(cgEvent: event)!)
+        canvas.settleMovement()
     }
     /// The canvas draws itself into a picture; nothing is captured from the screen.
     func picture(_ name: String) -> NSBitmapImageRep {
@@ -515,15 +587,31 @@ do {
 
     scroll(-150, -100)
     check(canvas.camera.origin.distance(to: CGPoint(x: 150, y: 100)) < 1, "two-finger scroll moves the canvas")
+    let beforeSwipe = canvas.camera
+    canvas.scrollWheel(with: NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -7, wheel2: -5, wheel3: 0)!)!)
+    canvas.scrollWheel(with: NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -3, wheel2: -5, wheel3: 0)!)!)
+    wait(0.1)
+    check(canvas.camera.origin.distance(to: beforeSwipe.origin + CGPoint(x: 10, y: 10)) < 0.01, "trackpad moves show up by themselves, none lost (screen frames)")
+    scroll(10, 10)
     key(" ")
     drag([CGPoint(x: 100, y: 100), CGPoint(x: 250, y: 200)])
     key(" ", up: true)
     check(canvas.camera.origin.length < 1 && canvas.document.nodes.count == 3, "space + drag moves it back without drawing")
+    drag([CGPoint(x: 150, y: 150), CGPoint(x: 450, y: 450)], .shift)
+    check(canvas.state.tool == .select && canvas.document.nodes.count == 3 && canvas.selection.count >= 1,
+          "pen + Shift + drag selects instead of drawing, and the selection tool stays on")
+    key("p")
+    check(canvas.selection.isEmpty, "back to the pen: nothing selected")
+    drag([CGPoint(x: 900, y: 60), CGPoint(x: 960, y: 90)], .shift)
+    check(canvas.state.tool == .draw && canvas.document.nodes.count == 3, "Shift + drag over empty paper: draws nothing, the pen stays")
 
     scroll(80, 0)      // put the edge of the circle in the middle
     for _ in 0..<9 { canvas.zoomIn(nil) }
     wait()
     _ = picture("6-zoomed-in")
+    let tileContents = (canvas.tiles.host.sublayers ?? []).compactMap(\.contents)
+    check(!tileContents.isEmpty && tileContents.allSatisfy { CFGetTypeID($0 as CFTypeRef) == IOSurfaceGetTypeID() },
+          "tiles go on screen without being copied (no hitch when new tiles arrive mid-zoom)")
     canvas.showEverything(nil)
     wait()
     let content = canvas.camera.toView(canvas.document.contentBounds!)
@@ -962,6 +1050,21 @@ do {
     window.orderOut(nil)
 }
 
+do {
+    // Trackpad events at uneven times, the hand moving at 1 point per ms: every frame of the screen still moves evenly.
+    var moves: [(time: TimeInterval, camera: Camera)] = [(0, Camera())]
+    var t = 0.0
+    for gap in [8.3, 0.2, 3.5, 13.9, 8.3, 5.1, 9.6, 0.4, 16.2, 8.3, 7.9, 8.6, 4.4, 12.0, 8.3, 8.3, 8.3, 8.3] {
+        t += gap
+        moves.append((t / 1000, Camera(origin: CGPoint(x: t, y: 0), scale: 1)))
+    }
+    var shown: [CGFloat] = []
+    for frame in 1...14 { shown.append(CanvasView.follow(&moves, at: Double(frame) * 0.00833).origin.x) }
+    let steps = zip(shown, shown.dropFirst()).map { $1 - $0 }
+    check(steps.allSatisfy { abs($0 - 8.33) < 0.1 }, "moving with uneven trackpad events, every frame moves the same")
+    check(CanvasView.follow(&moves, at: 1).origin.x == CGFloat(t) && moves.isEmpty, "and it ends where the trackpad ended")
+}
+
 print("Speed")
 do {
     func time(_ work: () -> Void) -> Double { let t = Date(); work(); return Date().timeIntervalSince(t) * 1000 }
@@ -984,6 +1087,20 @@ do {
         }
         print("  full screen at \(Int(scale * 100))%: \(Int(ms)) ms")
     }
+    // Coloring in: 60 small scribbles, each going back and forth hundreds of times.
+    let scribbles = Document(items: (0..<60).map { n in
+        let corner = CGPoint(x: Double(n % 10) * 120 - 600, y: Double(n / 10) * 120 - 360)
+        return line((0..<800).map { i in
+            corner + CGPoint(x: 30 * abs(sin(Double(i) * 0.4)), y: Double(i) * 0.04 + sin(Double(i) * 1.3))
+        }, width: 3).item
+    })
+    let scribbleMs = time {
+        DispatchQueue.concurrentPerform(iterations: 12) { i in
+            let area = CGRect(x: Double(i % 4 - 2) * 512, y: Double(i / 4 - 1) * 512, width: 512, height: 512)
+            _ = TileRenderer.image(of: area, nodes: scribbles.nodes, scale: 1, ratio: 2, dark: false)
+        }
+    }
+    print("  full screen of dense scribbles: \(Int(scribbleMs)) ms")
     print("  one eraser step: \(String(format: "%.1f", time { doc.erase(from: .zero, to: CGPoint(x: 5, y: 5), radius: 10, wholeObjects: false) })) ms")
     var data = Data()
     print("  encode: \(Int(time { data = try! JSONEncoder().encode(items) })) ms, \(data.count / 1_000_000) MB")

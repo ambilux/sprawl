@@ -52,7 +52,7 @@ struct Exporter {
         ctx.translateBy(x: 0, y: page.height)
         ctx.scaleBy(x: pdfScale, y: -pdfScale)
         ctx.translateBy(x: -area.minX, y: -area.minY)
-        for node in nodes where node.bounds.intersects(area) { node.draw(in: ctx, dark: dark, minWidth: 0, fullImages: true) }
+        for node in nodes where node.bounds.intersects(area) { node.draw(in: ctx, dark: dark, minWidth: 0, pixels: pdfScale * 8, fullImages: true) }
         ctx.endPDFPage()
         ctx.closePDF()
         return data as Data

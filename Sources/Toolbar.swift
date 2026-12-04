@@ -233,11 +233,12 @@ struct MessageBar: View {
 
 struct ZoomBar: View {
     @ObservedObject var state: AppState
+    @ObservedObject var zoom: Zoom
     let actions: CanvasActions
     @State private var showsPaper = false
 
     private var percent: String {
-        let value = state.zoom * 100
+        let value = zoom.scale * 100
         return value < 10 ? String(format: "%.1f%%", value) : "\(Int(value.rounded()))%"
     }
 

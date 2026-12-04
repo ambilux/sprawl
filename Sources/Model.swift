@@ -407,8 +407,9 @@ final class Node: @unchecked Sendable {
     }
 
     /// `minWidth` keeps lines visible when zoomed far out.
+    /// `pixels`: pixels per canvas point. Strokes are drawn just as finely as that resolution shows.
     /// `fullImages` keeps every pixel of pictures, for PDF files.
-    func draw(in ctx: CGContext, dark: Bool, minWidth: CGFloat, fullImages: Bool = false) {
+    func draw(in ctx: CGContext, dark: Bool, minWidth: CGFloat, pixels: CGFloat, fullImages: Bool = false) {
         func strokePath(_ width: CGFloat, _ color: CGColor, join: CGLineJoin = .round) {
             ctx.setStrokeColor(color)
             ctx.setLineWidth(max(width, minWidth))
@@ -419,7 +420,8 @@ final class Node: @unchecked Sendable {
         }
         switch item.content {
         case .stroke(let stroke):
-            strokePath(stroke.width, stroke.color.cgColor(dark: dark, alpha: stroke.opacity))
+            drawInPieces(stroke, color: stroke.color.cgColor(dark: dark, alpha: stroke.opacity), width: max(stroke.width, minWidth),
+                         pixels: pixels, in: ctx)
         case .line(let line):
             strokePath(line.width, line.color.cgColor(dark: dark))
         case .shape(let shape):
@@ -465,6 +467,37 @@ final class Node: @unchecked Sendable {
                 ctx.strokePath()
             }
         }
+    }
+
+    /// A long stroke that crosses itself many times (a filled-in scribble) is very slow to draw in one go:
+    /// every bit of it gets checked against every other bit. Short pieces drawn one after another look the same
+    /// and are many times faster. The curve becomes straight pieces that are off by at most a quarter pixel.
+    /// This also avoids the thin spikes Core Graphics draws where a curved stroke turns back sharply.
+    private func drawInPieces(_ stroke: Stroke, color: CGColor, width: CGFloat, pixels: CGFloat, in ctx: CGContext) {
+        var points = stroke.isStraight ? stroke.points : Geometry.flatten(stroke.points, tolerance: 0.25 / pixels)
+        guard let first = points.first else { return }
+        if points.count == 1 { points.append(first) }      // a dot
+        ctx.saveGState()
+        ctx.setLineWidth(width)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        let seeThrough = color.alpha < 1
+        if seeThrough {
+            // Drawn solid, then made see-through as a whole, so the pieces don't get darker where they overlap.
+            ctx.clip(to: bounds.insetBy(dx: -width, dy: -width))
+            ctx.setAlpha(color.alpha)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+        ctx.setStrokeColor(color.copy(alpha: 1) ?? color)
+        var start = 0
+        while start < points.count - 1 {
+            let end = min(start + 16, points.count - 1)
+            ctx.addLines(between: Array(points[start...end]))
+            ctx.strokePath()
+            start = end
+        }
+        if seeThrough { ctx.endTransparencyLayer() }
+        ctx.restoreGState()
     }
 
     // MARK: Hit-testing

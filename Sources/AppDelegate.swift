@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private(set) lazy var shortcut = GlobalShortcut { [weak self] in self?.toggleFromAnywhere() }
     let updates = Updates()
     private var updateTimer: Timer?
+    /// For tests and measuring: Sprawl never comes to the front or takes the keyboard, so the Mac can be used meanwhile.
+    static var staysInBackground = Benchmark.isOn
     /// Found while the window was hidden: told about the next time it shows.
     private var waitingUpdate: Updates.Release?
 
@@ -38,9 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.onError = { [weak self] in self?.savingFailed($0) }
         canvas.onDocumentChange = { [weak self] in self?.scheduleSave(board: true) }
         canvas.onCameraChange = { [weak self] in self?.scheduleSave(board: false) }
+        if Benchmark.isOn { Benchmark.start(window: window, canvas: canvas); return }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
-        NSApp.activate()
+        if !AppDelegate.staysInBackground { NSApp.activate() }
         if !shortcut.start() { warnAboutShortcut() }
         checkForUpdatesIfDue()
         // Sprawl can stay open for days in the background, so it looks again now and then.
@@ -72,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.unhide(nil)
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)     // the polite version may be refused when another app is in front
+        if !AppDelegate.staysInBackground { NSApp.activate(ignoringOtherApps: true) }   // the polite version may be refused when another app is in front
         if let release = waitingUpdate { waitingUpdate = nil; tellAboutUpdate(release) }
     }
 
@@ -81,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The standard About window, with a small credit line under the version.
     @objc func showAbout(_ sender: Any?) {
         NSApp.orderFrontStandardAboutPanel(options: [.credits: AppDelegate.credits])
-        NSApp.activate()
+        if !AppDelegate.staysInBackground { NSApp.activate() }
     }
 
     static var credits: NSAttributedString {
@@ -446,7 +449,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.minSize = NSSize(width: 900, height: 480)
         window.tabbingMode = .disallowed
         window.center()
-        window.setFrameAutosaveName("Main")
+        if AppDelegate.staysInBackground {
+            window.alphaValue = 0           // see-through, and the mouse goes past it
+            window.ignoresMouseEvents = true
+        } else {
+            window.setFrameAutosaveName("Main")
+        }
 
         let actions = CanvasActions(
             undo: { [canvas] in canvas.undo(nil) }, redo: { [canvas] in canvas.redo(nil) },
@@ -456,7 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             duplicate: { [canvas] in canvas.duplicate(nil) }, delete: { [canvas] in canvas.delete(nil) })
         let toolBar = NSHostingView(rootView: ToolBar(state: state, actions: actions))
         let optionBar = NSHostingView(rootView: OptionBar(state: state, actions: actions))
-        let zoomBar = NSHostingView(rootView: ZoomBar(state: state, actions: actions))
+        let zoomBar = NSHostingView(rootView: ZoomBar(state: state, zoom: state.zoom, actions: actions))
         let boardBar = NSHostingView(rootView: BoardBar(showBoards: { [weak self] in self?.showBoards(nil) }, newBoard: { [weak self] in self?.newBoard(nil) }))
         let messageBar = NSHostingView(rootView: MessageBar(state: state))
 
