@@ -166,8 +166,11 @@ final class TileRenderer {
             var images = [CGImage?](repeating: nil, count: work.count)
             images.withUnsafeMutableBufferPointer { buffer in
                 nonisolated(unsafe) let out = buffer
+                // Without paper: the paper is only ever the host's background color. A tile with its own paper
+                // can come out one shade off on some displays, which shows as a darker square around drawings.
                 DispatchQueue.concurrentPerform(iterations: work.count) { i in
-                    out[i] = TileRenderer.image(of: areas[i], nodes: candidates, scale: scale, ratio: ratio, dark: dark, grid: grid)
+                    out[i] = TileRenderer.image(of: areas[i], nodes: candidates, scale: scale, ratio: ratio, dark: dark,
+                                                grid: grid, transparent: true)
                 }
             }
             let finished = images
@@ -187,12 +190,10 @@ final class TileRenderer {
         for (key, image) in zip(keys, images) {
             let tile = tiles[key] ?? Tile()
             if tiles[key] == nil {
-                tile.layer.isOpaque = true
                 host.addSublayer(tile.layer)
                 tiles[key] = tile
             }
-            tile.layer.contents = image
-            tile.layer.backgroundColor = image == nil ? TileRenderer.background(dark: dark) : nil
+            tile.layer.contents = image     // nil for empty tiles: the paper shows through
             let area = canvasRect(key, scale: scale)
             tile.isStale = everythingDirtyDuringPass || dirtyDuringPass.contains { $0.intersects(area) }
         }

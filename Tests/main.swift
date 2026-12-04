@@ -279,6 +279,17 @@ do {
     check(camera.toCanvas(anchor).distance(to: before) < 1e-4, "zoom stays under the cursor, even far away")
 }
 
+print("Paper")
+do {
+    // Tiles bring no paper of their own: two ways of drawing the same color can differ by a shade on some displays.
+    let area = CGRect(x: 0, y: 0, width: 64, height: 64)
+    let image = TileRenderer.image(of: area, nodes: [line([CGPoint(x: 4, y: 4), CGPoint(x: 20, y: 4)])], scale: 1, ratio: 1,
+                                   dark: true, transparent: true)
+    let data = image?.dataProvider?.data as Data?
+    let corner = data.map { $0[(63 * image!.bytesPerRow) + 63 * 4 + 3] }     // alpha of the far corner
+    check(corner == 0, "a drawn tile is see-through where nothing is drawn")
+}
+
 print("Saving")
 do {
     let root = FileManager.default.temporaryDirectory.appending(path: "sprawl-test-\(UUID().uuidString)")
