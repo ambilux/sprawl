@@ -76,6 +76,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let release = waitingUpdate { waitingUpdate = nil; tellAboutUpdate(release) }
     }
 
+    // MARK: About
+
+    /// The standard About window, with a small credit line under the version.
+    @objc func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: AppDelegate.credits])
+        NSApp.activate()
+    }
+
+    static var credits: NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let plain: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor,
+                                                    .paragraphStyle: paragraph]
+        let text = NSMutableAttributedString(string: "Made by ", attributes: plain)
+        var link = plain
+        link[.link] = URL(string: "https://github.com/ambilux")!
+        text.append(NSAttributedString(string: "@ambilux", attributes: link))
+        text.append(NSAttributedString(string: " on GitHub", attributes: plain))
+        return text
+    }
+
     // MARK: Updates
 
     private func checkForUpdatesIfDue() {
@@ -501,7 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         zoomInAlternative.allowsKeyEquivalentWhenHidden = true
 
         menu("Sprawl", [
-            item("About Sprawl", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("About Sprawl", #selector(showAbout(_:))),
             item("Check for Updates…", #selector(checkForUpdates(_:))),
             item("Check for Updates Automatically", #selector(toggleAutomaticUpdates(_:))),
             .separator(),

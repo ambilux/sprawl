@@ -760,6 +760,17 @@ do {
     check(model.boards.first { $0.id == second }?.name == "Holiday plan", "an empty name is ignored")
     wait(0.3)
     windowPicture("30-boards")
+    let windowsBefore = Set(app.windows.map(ObjectIdentifier.init))
+    delegate.showAbout(nil)
+    wait(0.5)
+    let about = app.windows.first { !windowsBefore.contains(ObjectIdentifier($0)) && $0.isVisible }
+    check(about != nil && AppDelegate.credits.string == "Made by @ambilux on GitHub", "About Sprawl shows the version and a credit line")
+    if let about, let view = about.contentView, let folder = ProcessInfo.processInfo.environment["SPRAWL_TEST_PICTURES"],
+       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: NSBitmapImageRep.FileType.png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appending(path: "32-about.png"))
+    }
+    about?.close()
     model.renaming = second
     wait(0.3)
     windowPicture("31-renaming")
