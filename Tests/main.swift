@@ -713,9 +713,43 @@ do {
     let textNode = canvas.document.nodes.last { if case .text = $0.item.content { true } else { false } }!
     canvas.mouseDown(with: mouse(.leftMouseDown, canvas.camera.toView(textNode.frame.center), clicks: 2))
     check(canvas.editor != nil, "double-click edits text")
-    canvas.editor?.insertText("Changed", replacementRange: canvas.editor!.selectedRange())
+    canvas.editor?.selectAll(nil)
+    canvas.editor?.insertText("Line 1\nLine 2\nLine 3\nLine 4\nLine 5", replacementRange: canvas.editor!.selectedRange())
     canvas.editor?.cancelOperation(nil)
-    if case .text(let t) = items().last!.content { check(t.text == "Changed" && items().last!.id == textNode.id, "escape keeps the new text") }
+    if case .text(let t) = items().last!.content {
+        check(t.text == "Line 1\nLine 2\nLine 3\nLine 4\nLine 5" && items().last!.id == textNode.id, "escape keeps the new text")
+    }
+    // Single click on an already-selected multiline text places the cursor in the clicked line.
+    let multiNode = canvas.document.nodes.last { $0.id == textNode.id }!
+    canvas.selection = [multiNode.id]
+    let midLine = canvas.camera.toView(multiNode.frame.center)
+    canvas.mouseDown(with: mouse(.leftMouseDown, midLine))
+    canvas.mouseUp(with: mouse(.leftMouseUp, midLine))
+    check(canvas.editor != nil && canvas.editor!.selectedRange().length == 0, "clicking selected text opens it at the cursor")
+    canvas.editor?.insertText("X", replacementRange: canvas.editor!.selectedRange())
+    canvas.editor?.cancelOperation(nil)
+    if case .text(let t) = items().last!.content {
+        let lines = t.text.components(separatedBy: "\n")
+        check(lines.count == 5 && lines[2].contains("X"), "typing after clicking the middle line writes into the middle line")
+    }
+    // Shrinking text by dragging a corner keeps the blue selection box around the real text and pins the opposite corner.
+    let shrinkNode = canvas.document.nodes.last { $0.id == textNode.id }!
+    canvas.selection = [shrinkNode.id]
+    let anchorBefore = shrinkNode.frame.corners[0]
+    let handleBR = OverlayView.handleCorners(shrinkNode.frame, camera: canvas.camera)[2]
+    let targetBR = CGPoint(x: anchorBefore.x + (handleBR.x - anchorBefore.x) * 0.35,
+                           y: anchorBefore.y + (handleBR.y - anchorBefore.y) * 0.35)
+    canvas.mouseDown(with: mouse(.leftMouseDown, handleBR))
+    canvas.mouseDragged(with: mouse(.leftMouseDragged, targetBR))
+    let liveFrame = canvas.overlay.liveNodes.first?.frame
+    let handleFrame = canvas.overlay.handles?.frame
+    check(liveFrame != nil && handleFrame == liveFrame, "selection box matches the real text size while shrinking")
+    check((liveFrame?.corners[0].distance(to: anchorBefore) ?? 99) < 1e-4, "opposite corner stays pinned while shrinking text")
+    canvas.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: targetBR.x - 10, y: targetBR.y + 40), .shift))
+    check(canvas.overlay.handles?.frame == canvas.overlay.liveNodes.first?.frame, "holding Shift still keeps the selection box around the text")
+    canvas.mouseUp(with: mouse(.leftMouseUp, targetBR))
+    let afterShrink = canvas.document.nodes.last { $0.id == textNode.id }!.frame
+    check(afterShrink.corners[0].distance(to: anchorBefore) < 1e-4, "opposite corner stays pinned after shrinking text")
 
     state.grid = .dots; wait()
     _ = picture("14-dots")

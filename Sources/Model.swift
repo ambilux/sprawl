@@ -306,7 +306,7 @@ struct Item: Codable {
             shape.frame = change.map(shape.frame)
             copy.content = .shape(shape)
         case .text(var text):
-            text.fontSize *= change.averageScale
+            text.fontSize = max(text.fontSize * change.averageScale, 1e-3)
             text.frame = change.map(text.frame)
             if text.note == nil { text.frame.size = TextLayout.size(of: text.text, fontSize: text.fontSize) } else { text = text.with() }
             copy.content = .text(text)

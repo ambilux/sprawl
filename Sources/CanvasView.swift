@@ -41,7 +41,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         case shape(start: CGPoint)
         case marquee(start: CGPoint, before: Set<UUID>)
         /// Moving the selection. `clicked` gets selected alone if the mouse never moves.
-        case move(start: CGPoint, clicked: UUID?)
+        case move(start: CGPoint, clicked: UUID?, wasSelected: Bool)
         case resize(corner: Int, grabOffset: CGPoint)
         case side(Int, grabOffset: CGPoint)
         /// `offset`: the angle between where the mouse grabbed and the box's own rotation.
@@ -430,7 +430,16 @@ final class CanvasView: NSView, NSMenuItemValidation {
 
     override func mouseUp(with event: NSEvent) {
         if case .draw = drag, rawPoints.count > 1 { rawPoints.append(canvasPoint(event)) }
-        if case .move(_, let clicked) = drag, transform == nil { selection = clicked.map { [$0] } ?? [] }
+        if case .move(let start, let clicked, let wasSelected) = drag, transform == nil {
+            if wasSelected, let id = clicked, let node = document.nodes.first(where: { $0.id == id }),
+               case .text = node.item.content {
+                finishDrag()
+                editText(node, at: start)
+                updateCursor()
+                return
+            }
+            selection = clicked.map { [$0] } ?? []
+        }
         finishDrag()
         if selectsForPen {
             selectsForPen = false

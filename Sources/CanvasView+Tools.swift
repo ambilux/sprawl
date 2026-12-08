@@ -6,7 +6,7 @@ extension CanvasView {
 
     func startNote(at p: CGPoint) {
         if let hit = document.nodes.last(where: { $0.isHit(by: p, tolerance: 0) }), case .text(let box) = hit.item.content, box.note != nil {
-            editText(hit)
+            editText(hit, at: p)
             return
         }
         let unit = 1 / camera.scale

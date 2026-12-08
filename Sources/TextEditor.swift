@@ -92,7 +92,7 @@ final class TextEditor: NSTextView {
 extension CanvasView {
     func startText(at p: CGPoint) {
         if let hit = document.nodes.last(where: { $0.isHit(by: p, tolerance: 0) }), case .text = hit.item.content {
-            editText(hit)
+            editText(hit, at: p)
             return
         }
         let fontSize = state.style.fontSize / camera.scale
@@ -102,13 +102,21 @@ extension CanvasView {
                         original: nil, dark: overlay.dark))
     }
 
-    func editText(_ node: Node) {
+    func editText(_ node: Node, at point: CGPoint? = nil) {
         guard case .text(let box) = node.item.content else { return }
         selection = [node.id]
         tiles.hide([node])
         let editor = TextEditor(box: box, original: node, dark: overlay.dark)
         open(editor)
-        editor.selectAll(nil)
+        if let point {
+            let local = box.frame.toLocal(point)
+            let inEditor = CGPoint(x: (local.x + box.frame.size.width / 2) * camera.scale,
+                                   y: (local.y + box.frame.size.height / 2) * camera.scale)
+            let index = editor.characterIndexForInsertion(at: inEditor)
+            editor.setSelectedRange(NSRange(location: index, length: 0))
+        } else {
+            editor.selectAll(nil)
+        }
     }
 
     func open(_ editor: TextEditor) {

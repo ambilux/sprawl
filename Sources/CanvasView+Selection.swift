@@ -7,8 +7,22 @@ struct TransformSession {
     let isDuplicate: Bool
     var change: FrameChange
     var line: Item?         // dragging one end of a line
+    var anchorCorner: Int?  // opposite corner kept in place while resizing
 
-    var results: [Item] { line.map { [$0] } ?? items.map { $0.following(change) } }
+    var results: [Item] {
+        if let line { return [line] }
+        return items.map { item in
+            var moved = item.following(change)
+            if items.count == 1, let corner = anchorCorner, case .text(var text) = moved.content {
+                // System font letters get proportionally wider at small sizes; keep the anchor corner pinned.
+                let anchor = change.from.corners[corner], sign = Frame.cornerSigns[corner]
+                let offset = CGPoint(x: sign.x * text.frame.size.width / 2, y: sign.y * text.frame.size.height / 2)
+                text.frame.center = anchor - offset.rotated(by: text.frame.rotation)
+                moved.content = .text(text)
+            }
+            return moved
+        }
+    }
 }
 
 /// Copied objects, together with the pictures they need.
@@ -30,10 +44,20 @@ extension CanvasView {
     // MARK: Selection box
 
     private var currentFrame: Frame? {
-        if let transform { return transform.change.to }
+        if let transform {
+            if transform.items.count == 1, transform.line == nil,
+               case .text = transform.items[0].content, let node = overlay.liveNodes.first {
+                return node.frame
+            }
+            return transform.change.to
+        }
         if selectedNodes.count == 1 { return selectedNodes[0].frame }
         guard !selectedNodes.isEmpty else { return nil }
         return Frame(selectedNodes.reduce(CGRect.null) { $0.union($1.bounds) })
+    }
+
+    private var canStretch: Bool {
+        !selectedNodes.contains { if case .text = $0.item.content { true } else { false } }
     }
 
     func updateSelectionOverlay() {
@@ -41,7 +65,7 @@ extension CanvasView {
         var handles = OverlayView.Handles(frame: frame)
         let single = transform?.line ?? (selectedNodes.count == 1 ? (transform?.results.first ?? selectedNodes[0].item) : nil)
         if let single, case .line(let line) = single.content { handles.lineEnds = [line.start, line.end] }
-        handles.canStretch = !selectedNodes.contains { if case .text = $0.item.content { true } else { false } }
+        handles.canStretch = canStretch
         overlay.handles = handles
     }
 
@@ -129,7 +153,7 @@ extension CanvasView {
     func selectMouseDown(_ event: NSEvent, at p: CGPoint) {
         let hit = node(at: p)
         if event.clickCount == 2, let hit, case .text = hit.item.content {
-            editText(hit)
+            editText(hit, at: p)
             return
         }
         switch handle(at: p) {
@@ -153,9 +177,10 @@ extension CanvasView {
         }
         if let hit, !selection.contains(hit.id), !(selection.count > 0 && currentFrame!.contains(p)) {
             selection = [hit.id]
-            drag = .move(start: p, clicked: hit.id)
+            drag = .move(start: p, clicked: hit.id, wasSelected: false)
         } else if !selection.isEmpty, hit.map({ selection.contains($0.id) }) ?? false || currentFrame!.contains(p) {
-            drag = .move(start: p, clicked: hit?.id)
+            let wasSelected = selection.count == 1 && hit.map { selection.contains($0.id) } == true
+            drag = .move(start: p, clicked: hit?.id, wasSelected: wasSelected)
         } else {
             drag = .marquee(start: p, before: shift ? selection : [])
             if !shift { selection = [] }
@@ -169,7 +194,7 @@ extension CanvasView {
             let rect = CGRect(from: start, to: p)
             overlay.marquee = rect
             selection = before.union(document.nodes.filter { $0.touches(rect) }.map(\.id))
-        case .move(let start, _):
+        case .move(let start, _, _):
             if transform == nil {
                 guard start.distance(to: p) * camera.scale > 3 else { return }
                 beginTransform(duplicate: event.modifierFlags.contains(.option))
@@ -182,7 +207,9 @@ extension CanvasView {
         case .resize(let corner, let offset):
             beginTransform()
             guard let frame = transform?.frame else { return }
-            transform?.change.to = frame.resized(corner: corner, to: p + offset, keepRatio: keepsRatio != shift,
+            transform?.anchorCorner = (corner + 2) % 4
+            let keepRatio = canStretch ? (keepsRatio != shift) : true
+            transform?.change.to = frame.resized(corner: corner, to: p + offset, keepRatio: keepRatio,
                                                             minSize: 6 / camera.scale)
             showTransform()
         case .side(let side, let offset):
